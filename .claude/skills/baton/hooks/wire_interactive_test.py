@@ -54,6 +54,8 @@ with tempfile.TemporaryDirectory() as home:
     check("Stop disposition_gate.py wired (absolute)", wired("Stop", "disposition_gate.py"), True)
     check("PostToolUse record_lane_spawn.py wired", wired("PostToolUse", "record_lane_spawn.py"), True)
     check("PostToolUse record_triaged_seams.py wired", wired("PostToolUse", "record_triaged_seams.py"), True)
+    check("SubagentStop record_triaged_seams.py wired", wired("SubagentStop", "record_triaged_seams.py"), True)
+    check("PreToolUse record_triaged_seams.py wired", wired("PreToolUse", "record_triaged_seams.py"), True)
     check("ledger.py wired on BOTH events",
           wired("PostToolUse", "ledger.py") and wired("Stop", "ledger.py"), True)
     check("session_start_guard.py EXCLUDED (would fail-loud in unrelated repos)",

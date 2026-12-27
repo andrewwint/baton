@@ -11,6 +11,8 @@ user-global `~/.claude/settings.json` — no checkout required.
 What it wires (into ~/.claude/settings.json, ABSOLUTE paths so they resolve from any project's cwd):
     Stop         -> disposition_gate.py, ledger.py
     PostToolUse  -> record_lane_spawn.py, record_triaged_seams.py, ledger.py  (matcher Task|Agent)
+    SubagentStop -> record_triaged_seams.py  (background lanes reply here, not at PostToolUse)
+    PreToolUse   -> record_triaged_seams.py  (matcher SubagentHandback: how lanes report in auto mode)
 It EXCLUDES session_start_guard.py: that hook fail-louds when a per-project doctor marker is absent, which
 globally would fire in every unrelated repo. It belongs to the per-project `install.sh --enforce` path.
 

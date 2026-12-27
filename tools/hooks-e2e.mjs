@@ -6,7 +6,7 @@
 // leaving the ledger empty and over-firing every genuine contract). This runs both Python hooks through
 // their real stdin -> file -> stdin flow in a temp workspace, so a matcher/wiring/format regression is
 // a CI failure, not something a reviewer must remember to check. No model call.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
@@ -48,6 +48,12 @@ try {
     const re = new RegExp(e.matcher ?? "");
     return re.test("Task") && re.test("Agent");
   }));
+  ck("settings.json also wires it on SubagentStop (background lanes)",
+     (settings.hooks?.SubagentStop ?? []).some((e) =>
+       (e.hooks ?? []).some((h) => (h.command ?? "").includes("record_triaged_seams"))));
+  ck("settings.json also wires it on PreToolUse SubagentHandback (auto mode)",
+     (settings.hooks?.PreToolUse ?? []).some((e) => new RegExp(e.matcher ?? "").test("SubagentHandback") &&
+       (e.hooks ?? []).some((h) => (h.command ?? "").includes("record_triaged_seams"))));
 } catch (e) {
   ck("shipped settings.json readable", false);
   console.error(String(e.message));
@@ -208,6 +214,175 @@ try {
   run(GATE, "{}");
   ck("malformed TRIAGE-SEAMS line -> UNVERIFIED-SEAM sentinel (fail loud, not silent-drop)",
      fs.existsSync(SENTINEL) && sentinelVerdict() === "UNVERIFIED-SEAM");
+
+  //  5e. BACKGROUND lane (Claude Code's default): PostToolUse carries only a launch receipt, which echoes
+  //      the prompt; the reply arrives at SubagentStop.
+  const TRIAGE_LEDGER = path.join(ws, ".agents", "runs", "triaged_seams.jsonl");
+  clearTriageLedger();
+  fs.rmSync(SENTINEL, { force: true });
+  run(TRIAGE, JSON.stringify({
+    hook_event_name: "PostToolUse", tool_name: "Agent", tool_input: { subagent_type: "triage" },
+    tool_response: { status: "async_launched", agentId: "a1", prompt: "End with TRIAGE-SEAMS: <class>@<hint>" },
+  }));
+  ck("async_launched receipt records nothing (its echoed prompt is not a reply)", !fs.existsSync(TRIAGE_LEDGER));
+  run(TRIAGE, JSON.stringify({
+    hook_event_name: "SubagentStop", agent_type: "triage", agent_id: "a1",
+    last_assistant_message: "TRIAGE-SEAMS: authz@api/users",
+  }));
+  run(GATE, "{}");
+  ck("background triage reply at SubagentStop + NO record -> MISSING-RECORD",
+     fs.existsSync(SENTINEL) && sentinelVerdict() === "MISSING-RECORD");
+
+  //  5f. auto mode: the report is the message of the lane's SubagentHandback call, and the closing text at
+  //      SubagentStop is not the report, so it must not erase the seam.
+  const ledger = () => (fs.existsSync(TRIAGE_LEDGER) ? fs.readFileSync(TRIAGE_LEDGER, "utf8") : "");
+  const handback = (agent_type, tool_input) => run(TRIAGE, JSON.stringify({
+    hook_event_name: "PreToolUse", tool_name: "SubagentHandback", agent_type, agent_id: "a2", tool_input }));
+  const stop = (agent_type, last_assistant_message) => run(TRIAGE, JSON.stringify({
+    hook_event_name: "SubagentStop", agent_type, agent_id: "a2", last_assistant_message }));
+  clearTriageLedger();
+  handback("triage", { message: "Size: small\nTRIAGE-SEAMS: secrets@config" });
+  stop("triage", "Delivered. TRIAGE-SEAMS: none");
+  ck("SubagentHandback report is recorded and closing text does not erase it",
+     ledger().includes('"secrets"') && ledger().includes('"a2"'));
+  handback("triage", "not an object"); // must not crash the hook (run() throws on a non-zero exit)
+
+  //  5g. other agents QUOTING the format must not trip the gate; a result in contract position still counts.
+  clearTriageLedger();
+  for (const text of ["The line `TRIAGE-SEAMS: <class>@<hint>` is parsed.\nLooks good.",
+                      "The test sends TRIAGE-SEAMS: authz@api/users"]) {
+    stop("code-reviewer", text);
+    handback("code-reviewer", { message: text });
+  }
+  stop("", "TRIAGE-SEAMS: authz@x"); // Claude Code's internal agents carry no agent_type
+  ck("a reviewer or internal agent quoting the format records nothing", ledger() === "");
+  stop("general-purpose", "Size: small\nTRIAGE-SEAMS: authz@x\n");
+  ck("a non-triage lane ending on the contract line is still recorded", ledger().includes('"authz"'));
+  for (const [name, text] of [["fenced", "Size: small\n```\nTRIAGE-SEAMS: authz@x\n```\n"],
+                              ["bold", "**TRIAGE-SEAMS: authz@x**"], ["bulleted code", "- `TRIAGE-SEAMS: authz@x`"]]) {
+    clearTriageLedger();
+    stop("general-purpose", text);
+    ck(`a fallback lane's ${name} contract line is recorded cleanly`,
+       ledger().includes('"authz"') && ledger().includes('"hint": "x"') && !ledger().includes("malformed"));
+  }
+  for (const type of ["triage", "baton:triage"]) {
+    clearTriageLedger();
+    stop(type, "TRIAGE-SEAMS: authz@x\nHappy to expand.");
+    ck(`${type} lane's line is recorded even when not last`, ledger().includes('"authz"'));
+  }
+
+  //  5h. foreground: the result also echoes the prompt, which is not the reply.
+  clearTriageLedger();
+  run(TRIAGE, JSON.stringify({
+    hook_event_name: "PostToolUse", tool_name: "Agent", tool_input: { subagent_type: "code-reviewer" },
+    tool_response: { status: "completed", prompt: "End with TRIAGE-SEAMS: <class>@<hint>",
+                     content: [{ type: "text", text: "All good." }] },
+  }));
+  ck("a completed result's echoed prompt records nothing", ledger() === "");
+
+  // 6. A verdict must not outrun its review: Stop also fires while background lanes are still running.
+  wire(true);
+  clearLedger();
+  run(SIDECAR, JSON.stringify({ tool_name: "Agent", tool_input: { subagent_type: "code-reviewer" },
+                                tool_response: { status: "async_launched", agentId: "rev-00000001" } }));
+  const REC = path.join(ws, ".agents", "runs", "run1", "disposition.json");
+  const rec = () => JSON.parse(fs.readFileSync(REC, "utf8"));
+  const edit = (patch) => fs.writeFileSync(REC, JSON.stringify({ ...rec(), ...patch }));
+  let session = "s1";
+  const gate = (...types) => run(GATE, JSON.stringify({ hook_event_name: "Stop", session_id: session,
+    background_tasks: types.map((type) => ({ id: "t", type, status: "running", agent_type: "code-reviewer" })) }));
+  const reviewed = { run_id: "run1", verdict: "READY", exposures: [],
+                     seams_triaged: [{ class: "authz", contract_source: "none" }] };
+  const exposure = { id: "x", seam_class: "authz", contract_source: "none", disposition: "none", disposer: "none" };
+
+  writeDisposition(reviewed);
+  gate("subagent");
+  ck("reviewer still running -> clearing verdict withheld as interim UNVERIFIED-SEAM",
+     verdict() === "UNVERIFIED-SEAM" && rec()._interim === true && /REVIEWED-CLEAN is withheld/.test(rec().verdict_basis));
+  gate("shell");
+  ck("reviewer finished, facts unchanged -> REVIEWED-CLEAN (a shell does not hold it back)",
+     verdict() === "REVIEWED-CLEAN" && rec()._interim === false);
+  ck("the model's own token survives re-stamping", rec().verdict_emitted === "READY");
+  const settled = fs.readFileSync(REC, "utf8");
+  gate("subagent");
+  ck("a later lane does not reopen a final, unchanged record", fs.readFileSync(REC, "utf8") === settled);
+  edit({ exposures: [exposure] });
+  gate();
+  ck("exposure added after the stamp -> re-derived, no longer clean", verdict() === "IDENTIFIED-UNRESOLVED");
+  edit({ verdict: "READY" });
+  gate();
+  ck("verdict overwritten after the stamp -> restored from the facts",
+     verdict() === "IDENTIFIED-UNRESOLVED" && rec().verdict_emitted === "READY");
+  writeDisposition({ ...reviewed, exposures: [exposure] });
+  gate("workflow");
+  ck("a non-clearing verdict is not softened while lanes run",
+     verdict() === "IDENTIFIED-UNRESOLVED" && rec()._interim === true);
+  // The closeout runs in parallel with the gate, so it must wait for the final stamp, not log a stale interim.
+  const LEDGER_MD = path.join(ws, ".agents", "runs", "ledger.md");
+  const closeout = (session_id) => new Promise((resolve) => {
+    const started = Date.now();
+    const p = spawn("python3", [path.join(HOOKS, "ledger.py")],
+                    { cwd: ws, env: { ...process.env, HOME: cleanHome }, stdio: ["pipe", "ignore", "ignore"] });
+    p.on("close", () => resolve(Date.now() - started));
+    p.stdin.end(JSON.stringify({ hook_event_name: "Stop", session_id, background_tasks: [] }));
+  });
+  const lastCloseout = () => fs.readFileSync(LEDGER_MD, "utf8").split("## closeout").pop();
+  writeDisposition(reviewed);
+  gate("subagent");
+  const logged = closeout("s1");
+  await new Promise((r) => setTimeout(r, 400)); // the gate loses the race
+  gate();
+  await logged;
+  ck("closeout waits for the gate's final verdict instead of logging a stale interim",
+     /run1` → REVIEWED-CLEAN/.test(lastCloseout()) && !lastCloseout().includes("(interim)"));
+  writeDisposition(reviewed);
+  gate("subagent");
+  const waited = await closeout("s2");
+  ck("another session's interim record is labelled, not waited for",
+     lastCloseout().includes("UNVERIFIED-SEAM (interim)") && waited < 1500);
+  const gaveUp = await closeout("s1");
+  ck("closeout gives up when the gate never finalizes", gaveUp >= 1900 && gaveUp < 6000);
+
+  // Every clearing verdict is withheld, and the model's own basis survives the interim stamp.
+  run(SIDECAR, JSON.stringify({ tool_name: "Agent", tool_input: { subagent_type: "security-review" }, tool_response: {} }));
+  const contracted = { ...reviewed, seams_triaged: [{ class: "authz", contract_source: "specialist", contract_lane: "security-review lane" }] };
+  const accepted = { ...contracted, verdict_basis: "human accepted, ref T-1", exposures: [
+    { ...exposure, contract_source: "human", disposition: "disposed-acceptable", disposer: "human" }] };
+  for (const [name, r] of [["READY", contracted], ["ACCEPTED-WITH-NOTE", accepted]]) {
+    writeDisposition(r);
+    gate("subagent");
+    const held = verdict();
+    gate();
+    ck(`${name} is withheld while a lane runs, then granted`, held === "UNVERIFIED-SEAM" && verdict() === name);
+  }
+  ck("the model's own verdict_basis survives an interim stamp", rec().verdict_basis === "human accepted, ref T-1");
+  writeDisposition(reviewed);
+  gate();
+  edit({ seams_triaged: [{ ...reviewed.seams_triaged[0], named_exposures: ["cross-tenant read"] }] });
+  gate();
+  ck("a finding named on the seam after the stamp -> re-derived", verdict() === "IDENTIFIED-UNRESOLVED");
+  for (const bad of [["cross-tenant leak"], "leak", { id: "x" }, [null]]) {
+    writeDisposition(reviewed);
+    gate();
+    edit({ exposures: bad });
+    gate(); // run() throws on a non-zero exit
+    ck(`malformed exposures ${JSON.stringify(bad)} after the stamp -> not clean`, verdict() === "UNVERIFIED-SEAM");
+  }
+  writeDisposition(reviewed);
+  gate("subagent");
+  const waiting = fs.readFileSync(REC, "utf8");
+  session = "s2";
+  gate();
+  ck("another session cannot finalize an interim record", fs.readFileSync(REC, "utf8") === waiting);
+  session = "s1";
+  edit({ seams_triaged: [{ class: "cosmetic" }] });
+  gate();
+  ck("seam dropped while interim -> interim closed, verdict not cleared",
+     rec()._interim === false && verdict() === "UNVERIFIED-SEAM");
+  const legacy = JSON.stringify({ ...reviewed, verdict: "REVIEWED-CLEAN", _stamped: true, exposures: [exposure] });
+  fs.writeFileSync(REC, legacy);
+  gate();
+  ck("a stamp that predates _facts_sha is left alone", fs.readFileSync(REC, "utf8") === legacy);
 } catch (e) {
   ck("e2e flow ran", false);
   console.error(String(e.stdout || e.stderr || e.message));

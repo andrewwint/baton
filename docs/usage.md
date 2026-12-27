@@ -33,8 +33,10 @@ npm run orchestrate -- "discovery pass" --cwd /path/to/target/repo --offline
 LLM-backed runs: the coordinator loop dominates, so it defaults to **Sonnet at medium effort** with a
 40-turn cap. Tune via env (`.env.example`): `BATON_MODEL=haiku BATON_EFFORT=low` for low-cost runs,
 `BATON_MODEL=opus BATON_EFFORT=xhigh` for the hardest work. Lanes keep their own models (triage→haiku,
-reviewer/researcher→sonnet, implementer→inherits the coordinator). Adding more tools does not lower
-cost; model tier, effort, and bounded turns do.
+code-reviewer/security-review/researcher→opus at high effort, implementer→inherits the coordinator).
+`BATON_EFFORT` does not change those pinned lanes; raise one with `BATON_EFFORT_<LANE>`, for example
+`BATON_EFFORT_CODE_REVIEWER=xhigh`, and add it (plus `_SECURITY_REVIEW` / `_RESEARCHER`) for the hardest work.
+Adding more tools does not lower cost; model tier, effort, and bounded turns do.
 
 ## Run trail
 

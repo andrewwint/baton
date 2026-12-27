@@ -34,6 +34,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime
 
 RUNS_DIR = os.path.join(".agents", "runs")
@@ -218,11 +219,42 @@ def collect_verdicts(runs_dir=RUNS_DIR):
         except (OSError, ValueError):
             out.append((run_id, "unreadable-record"))
             continue
-        out.append((run_id, rec.get("verdict") or "unstamped"))
+        # The gate runs in parallel with this hook, so an interim stamp may be read just before it is replaced.
+        out.append((run_id, str(rec.get("verdict") or "unstamped") + (" (interim)" if rec.get("_interim") else "")))
     return out
 
 
-def closeout_body(ts, lanes, seams, verdicts):
+def running_lanes(event):
+    """Sorted names of the subagents/workflows still in flight at this Stop, from its `background_tasks`.
+    Lanes run in the background by default, so Stop also fires while the session is only PAUSED on them.
+    Shells, monitors and teammates are not lanes. A build that omits the field yields [] (prior behavior)."""
+    tasks = event.get("background_tasks")
+    return sorted(str(t.get("agent_type") or t.get("name") or t.get("type"))
+                  for t in (tasks if isinstance(tasks, list) else [])
+                  if isinstance(t, dict) and t.get("type") in ("subagent", "workflow"))
+
+
+def await_final_stamps(session_id, runs_dir=RUNS_DIR, timeout=2.0):
+    """Wait, briefly, for disposition_gate.py to replace the interim stamps THIS session's lanes left. Both
+    hooks run in parallel at the Stop that finalizes them, and that Stop may be the session's last, so there
+    may be no later closeout to correct a stale "(interim)". Other sessions' interim stamps stay as they are
+    (the gate leaves them alone), so they are not waited for. Gives up at `timeout`; the label then stands."""
+    def pending():
+        for path in glob.glob(os.path.join(runs_dir, "*", "disposition.json")):
+            try:
+                with open(path) as f:
+                    rec = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if isinstance(rec, dict) and rec.get("_interim") and rec.get("_interim_session") == session_id:
+                return True
+        return False
+    deadline = time.monotonic() + timeout
+    while pending() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+def closeout_body(ts, lanes, seams, verdicts, running=()):
     """The human-readable closeout block, WITHOUT the signature marker (added by closeout_block).
 
     NOTE — there is deliberately NO close-out "a seam was named inline but not recorded" WARN. A reliable
@@ -237,7 +269,11 @@ def closeout_body(ts, lanes, seams, verdicts):
     # each a running snapshot (0 lanes at the first stop, 1 after a lane spawns, ...). "so far" tells a
     # reader the number is cumulative-at-this-stop, not a final "the session had N lanes" — the ambiguity a
     # 0-then-1 sequence otherwise creates.
-    lines = [f"## closeout — {ts}", f"- lanes recorded so far: {lanes}"]
+    lines = [f"## closeout — {ts}" + (" (interim)" if running else ""),
+             f"- lanes recorded so far: {lanes}"]
+    if running:
+        lines.append(f"- still running: {', '.join(f'`{r}`' for r in running)} → NOT READY; their results are "
+                     "not in yet, and a later closeout supersedes this one")
     if seams:
         lines.append(f"- sensitive seams triaged: {', '.join(seams)}")
         covered = {run for run, _ in verdicts}
@@ -246,15 +282,16 @@ def closeout_body(ts, lanes, seams, verdicts):
                          + "; ".join(f"`{r}` → {v}" for r, v in verdicts))
         # The completeness gate (disposition_gate.py) is the authority on whether every seam is covered;
         # this line only points the reader at where to confirm, it does not re-derive coverage.
-        if COMPLETENESS_RUN_DIR not in covered:
+        if COMPLETENESS_RUN_DIR not in covered and not running:
             lines.append(f"- note: no `{COMPLETENESS_RUN_DIR}` sentinel present — the completeness gate "
                          "found every triaged seam covered, or the triage sidecar is unwired")
     else:
         # The "silent absence" fix: explain WHY there is no disposition.json so a reader does not
         # mistake a correct no-seam run for a skipped gate.
-        lines.append("- no sensitive seams triaged → READY by the no-seam row of the disposition "
-                     "table; **no `disposition.json` is required** — its absence is expected here, "
-                     "not a skipped gate")
+        if not running:
+            lines.append("- no sensitive seams triaged → READY by the no-seam row of the disposition "
+                         "table; **no `disposition.json` is required** — its absence is expected here, "
+                         "not a skipped gate")
         if verdicts:
             lines.append("- disposition verdicts: "
                          + "; ".join(f"`{r}` → {v}" for r, v in verdicts))
@@ -262,11 +299,13 @@ def closeout_body(ts, lanes, seams, verdicts):
     return "\n".join(lines)
 
 
-def _signature(lanes, seams, verdicts):
+def _signature(lanes, seams, verdicts, running=()):
     """A content hash over the closeout's MEANINGFUL state (not the timestamp), so a repeated Stop with
     no new work does not append a duplicate block, but a genuinely advanced session does."""
-    basis = json.dumps({"lanes": lanes, "seams": sorted(seams),
-                        "verdicts": sorted(verdicts)}, sort_keys=True)
+    state = {"lanes": lanes, "seams": sorted(seams), "verdicts": sorted(verdicts)}
+    if running:  # so the Stop after the last lane finishes differs, and appends the final closeout
+        state["running"] = list(running)
+    basis = json.dumps(state, sort_keys=True)
     return hashlib.sha256(basis.encode()).hexdigest()[:12]
 
 
@@ -284,19 +323,19 @@ def last_signature(path=LEDGER):
     return None
 
 
-def closeout_block(ts, lanes, seams, verdicts):
-    sig = _signature(lanes, seams, verdicts)
-    return closeout_body(ts, lanes, seams, verdicts) + f"\n{CLOSEOUT_SIG_PREFIX}{sig} -->\n", sig
+def closeout_block(ts, lanes, seams, verdicts, running=()):
+    sig = _signature(lanes, seams, verdicts, running)
+    return closeout_body(ts, lanes, seams, verdicts, running) + f"\n{CLOSEOUT_SIG_PREFIX}{sig} -->\n", sig
 
 
-def handle_stop(path=LEDGER, ts=None):
+def handle_stop(path=LEDGER, ts=None, running=()):
     """Append a closeout iff state advanced since the last one. Returns the ledger path (for the caller
     to surface), or None if nothing was appended."""
     ts = ts or _now()
     lanes = lane_count()
     seams = sensitive_triaged()
     verdicts = collect_verdicts()
-    block, sig = closeout_block(ts, lanes, seams, verdicts)
+    block, sig = closeout_block(ts, lanes, seams, verdicts, running)
     if last_signature(path) == sig:
         return path  # nothing changed since the last closeout; do not spam duplicates
     try:
@@ -312,7 +351,10 @@ def _run():
     event = read_event()
     hook = event.get("hook_event_name")
     if hook == "Stop":
-        path = handle_stop()
+        running = running_lanes(event)
+        if not running:
+            await_final_stamps(event.get("session_id"))
+        path = handle_stop(running=running)
         if path:
             # Surface the trail path. Write to STDERR, not stdout: Claude Code may try to parse a Stop
             # hook's stdout as a JSON decision object, and non-JSON there triggers a "JSON validation

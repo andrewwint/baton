@@ -83,8 +83,8 @@ if (!API_KEY) {
   console.error("[fault-catch] live run needs ANTHROPIC_API_KEY (it runs the verify lane). Use --structural for the key-free check.");
   process.exit(1);
 }
-const MODEL = process.env.FAULT_CATCH_MODEL || "claude-sonnet-4-6";
-const CASE_TIMEOUT = Number(process.env.FAULT_CATCH_TIMEOUT_MS) || 120_000;
+const MODEL = process.env.FAULT_CATCH_MODEL || "claude-sonnet-5-6";
+const CASE_TIMEOUT = Number(process.env.FAULT_CATCH_TIMEOUT_MS) || 300_000;
 
 console.log(`[fault-catch] live run — ${fixtures.length} fixture(s) | verify lane = ${MODEL}\n`);
 

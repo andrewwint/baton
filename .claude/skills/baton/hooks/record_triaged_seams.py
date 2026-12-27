@@ -8,6 +8,12 @@ Wire as a Claude Code PostToolUse hook alongside the spawn sidecar and the Stop 
       "hooks": [{"type": "command",
                  "command": "python3 .claude/skills/baton/hooks/record_triaged_seams.py"}]}]}}
 
+ALSO wire it on SubagentStop (no matcher) and on PreToolUse with matcher `SubagentHandback`. Claude Code
+runs lanes in the background by default, and a background spawn's PostToolUse carries only an
+`async_launched` receipt, not the lane's reply. The reply arrives at SubagentStop or, in auto mode, as the
+`message` of the lane's SubagentHandback call. A seam ledgered from two events is harmless: the gate
+compares class SETS.
+
 The matcher MUST cover both tool names (`Task|Agent`) for the same reason the spawn sidecar does — a
 `Task`-only matcher never fires for `Agent`-named spawns, leaving the ledger empty; under the
 completeness gate an empty ledger reads as "no sensitive seam was triaged" and the gate goes silent.
@@ -119,8 +125,26 @@ def response_text(event):
             for val in v:
                 walk(val)
 
+    if isinstance(resp, dict):
+        resp = {k: v for k, v in resp.items() if k != "prompt"}  # the echoed prompt is not the reply
     walk(resp)
     return "\n".join(parts)
+
+
+def lane_text(event, text):
+    """`text` a lane delivered itself (SubagentStop / SubagentHandback events), or "" when it is not a triage
+    result. These events fire for EVERY agent, so a reviewer quoting the format must not trip the gate: a lane
+    not named `triage` (e.g. the general-purpose fallback) counts only if the contract line opens its last
+    non-blank line, where the triage prompt puts it, ignoring markdown around it (code fence, backticks, bold,
+    bullet, quote). Claude Code's internal agents have no agent_type and never count."""
+    agent = event.get("agent_type")
+    if not agent or not isinstance(text, str):
+        return ""
+    if str(agent).split(":")[-1].lower() == "triage":  # plugin agents are named `<plugin>:<agent>`
+        return text
+    lines = [ln.lstrip(" \t*`>-").rstrip(" \t*`") for ln in text.splitlines()]
+    last = next((ln for ln in reversed(lines) if ln), "")  # a bare closing fence strips to "" and is skipped
+    return last if _SEAMS_LINE.match(last) else ""
 
 
 def parse_triage_line(text):
@@ -183,9 +207,16 @@ def append_seams(seams, task_id=None, path=LEDGER):
 
 def main():
     event = read_event()
-    if event.get("tool_name") not in ("Task", "Agent"):
+    if event.get("hook_event_name") == "SubagentStop":
+        text = lane_text(event, event.get("last_assistant_message"))
+    elif event.get("tool_name") == "SubagentHandback":
+        tool_input = event.get("tool_input")
+        text = lane_text(event, tool_input.get("message") if isinstance(tool_input, dict) else None)
+    elif event.get("tool_name") in ("Task", "Agent"):
+        text = response_text(event)
+    else:
         sys.exit(0)
-    result = parse_triage_line(response_text(event))
+    result = parse_triage_line(text)
     records = list(result["seams"])
     if result["malformed"]:
         # Condition 1: fail LOUD, do not silent-drop. Ledger a malformed marker the completeness gate turns
@@ -194,7 +225,7 @@ def main():
     if records:
         tool_input = event.get("tool_input") or {}
         resp = event.get("tool_response") or {}
-        task_id = (resp.get("task_id") if isinstance(resp, dict) else None) or tool_input.get("task_id")
+        task_id = (resp.get("task_id") if isinstance(resp, dict) else None) or tool_input.get("task_id") or event.get("agent_id")
         try:
             append_records(records, task_id=task_id)
         except OSError:
