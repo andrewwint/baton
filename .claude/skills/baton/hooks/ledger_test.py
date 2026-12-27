@@ -118,6 +118,8 @@ with tempfile.TemporaryDirectory() as t:
         ("non-dict tool_response",
          '{"hook_event_name":"PostToolUse","tool_name":"Task","tool_input":{"subagent_type":"x"},"tool_response":7}'),
         ("stop event", '{"hook_event_name":"Stop"}'),
+        ("non-list background_tasks", '{"hook_event_name":"Stop","background_tasks":7}'),
+        ("non-dict background task", '{"hook_event_name":"Stop","background_tasks":["x", null]}'),
     ]
     for label, payload in hostile:
         p = subprocess.run([sys.executable, LEDGER_PY], input=payload,
@@ -208,6 +210,32 @@ with tempfile.TemporaryDirectory() as t:
     body = open(os.path.join(t, ".agents", "runs", "ledger.md")).read()
     check("double-fire of one spawn -> exactly 1 lane line", body.count("· lane spawned:"), 1)
     check("the lane line carries the id", "AG-Z" in body, True)
+
+print("J. a Stop while background lanes still run is INTERIM, never READY; the final closeout follows")
+with tempfile.TemporaryDirectory() as t:
+    def stop(tasks):
+        subprocess.run([sys.executable, LEDGER_PY], text=True, cwd=t, capture_output=True,
+                       input=json.dumps({"hook_event_name": "Stop", "background_tasks": tasks}))
+        return open(os.path.join(t, ".agents", "runs", "ledger.md")).read()
+    reviewer = {"id": "a1", "type": "subagent", "status": "running", "agent_type": "code-reviewer"}
+    shell = {"id": "b1", "type": "shell", "status": "running", "command": "tail -f x"}
+    body = stop([reviewer, shell])
+    check("running lane named, no READY claim",
+          "still running: `code-reviewer` → NOT READY" in body and "→ READY" not in body, True)
+    check("marked interim", body.count("(interim)"), 1)
+    check("a running workflow counts as a lane", L.running_lanes({"background_tasks": [
+        {"type": "workflow", "name": "review"}, shell]}), ["review"])
+    check("same running state does not spam", stop([reviewer]).count("## closeout"), 1)
+    body = stop([shell])  # a dev server or log tail is not a lane and must not hold READY back
+    check("lane finished -> final closeout appended with READY",
+          (body.count("## closeout"), body.count("→ READY"), body.count("(interim)")), (2, 1, 1))
+with tempfile.TemporaryDirectory() as t:
+    os.chdir(t)
+    seed_jsonl(L.TRIAGED_SEAMS_PATH, [{"class": "authz", "hint": "x"}])
+    L.handle_stop(ts="2026-07-06 12:00:00", running=["security-review"])
+    body = read_ledger()
+    check("interim with seams keeps the seam but does not claim coverage",
+          "authz" in body and "every triaged seam covered" not in body, True)
 
 if failures:
     print(f"\nLEDGER SELFTEST FAILED ({failures})")
