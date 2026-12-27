@@ -7,6 +7,7 @@ import { detectRepo, type RepoProfile } from "./offline.js";
 import { newRunId, writeLedger, resolveLedgerBase, type RunRecord } from "./ledger.js";
 import { discoverMcpServers } from "./mcp.js";
 import { envAlias } from "./env.js";
+import { blockOutwardActions } from "./outward.js";
 
 /**
  * baton runtime.
@@ -28,14 +29,19 @@ const SKILL_ROOT = path.resolve(HERE, "..", "..");         // skill dir (agents/
 // (plan mode, SendMessage, human approval) that have no approver in a query()
 // run. This neutralizes them for the runtime path without editing the
 // dual-purpose skill, while still protecting outward-facing actions.
-const HEADLESS_NOTE = `## Runtime mode (headless)
-You are running headlessly via the baton runtime; no human is watching in real time. Do not wait for interactive approval, use plan mode, or rely on SendMessage — those gates have no approver here. Proceed autonomously on reversible work. Do NOT perform outward-facing or irreversible actions (push, PR or ticket changes, deletions); finish the reversible work and report those as recommended follow-ups for the developer.`;
+const headlessNote = (allowOutward: boolean) => `## Runtime mode (headless)
+You are running headlessly via the baton runtime; no human is watching in real time. Do not wait for interactive approval, use plan mode, or rely on SendMessage — those gates have no approver here. Proceed autonomously on reversible work. ${
+  allowOutward
+    ? "The developer has approved the outward-facing actions this task explicitly asks for (such as a push, pull request or ticket comment). Do only those; do NOT perform any other outward-facing or irreversible action."
+    : "Do NOT perform outward-facing or irreversible actions (push, PR or ticket changes, deletions); finish the reversible work, draft any text they need, and report those as recommended follow-ups for the developer. The runtime blocks them, including pushes to a local remote."
+}`;
 
 interface CliArgs {
   prompt: string;
   cwd: string;
   offline: boolean;
   noSkill: boolean;
+  allowOutward: boolean;
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -43,6 +49,7 @@ function parseArgs(argv: string[]): CliArgs {
   let cwd = process.cwd();
   let offline = false;
   let noSkill = false;
+  let allowOutward = false;
   const rest: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -52,11 +59,13 @@ function parseArgs(argv: string[]): CliArgs {
       offline = true;
     } else if (arg === "--no-skill") {
       noSkill = true;
+    } else if (arg === "--allow-outward") {
+      allowOutward = true;
     } else {
       rest.push(arg);
     }
   }
-  return { prompt: rest.join(" ").trim(), cwd, offline, noSkill };
+  return { prompt: rest.join(" ").trim(), cwd, offline, noSkill, allowOutward };
 }
 
 function hasCredentials(): boolean {
@@ -126,11 +135,11 @@ async function safeWriteLedger(record: RunRecord): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const { prompt, cwd, offline: forceOffline, noSkill } = parseArgs(process.argv);
+  const { prompt, cwd, offline: forceOffline, noSkill, allowOutward } = parseArgs(process.argv);
 
   if (!prompt) {
     console.error(
-      "Usage: npm run orchestrate -- <task prompt> [--cwd <target repo path>] [--offline]"
+      "Usage: npm run orchestrate -- <task prompt> [--cwd <target repo path>] [--offline] [--allow-outward]"
     );
     process.exit(1);
   }
@@ -254,6 +263,11 @@ async function main(): Promise<void> {
       agents: noSkill ? {} : agents,
       allowedTools,
       permissionMode,
+      // Nobody can approve an outward-facing action here, so it is blocked unless the developer passed
+      // --allow-outward. Covers lanes too; if the check itself fails, the tool call is refused.
+      ...(allowOutward
+        ? {}
+        : { hooks: { PreToolUse: [{ hooks: [blockOutwardActions], onFailure: "block" as const }] } }),
       ...(mcpNames.length ? { mcpServers } : {}),
       // Forward subagent prose to the stream so lane output and the reported-lane
       // count actually appear (default emits only subagent tool_use/tool_result).
@@ -269,7 +283,7 @@ async function main(): Promise<void> {
       systemPrompt: {
         type: "preset",
         preset: "claude_code",
-        append: noSkill ? HEADLESS_NOTE : `${skillBody}\n\n${HEADLESS_NOTE}`,
+        append: noSkill ? headlessNote(allowOutward) : `${skillBody}\n\n${headlessNote(allowOutward)}`,
       },
     },
   });

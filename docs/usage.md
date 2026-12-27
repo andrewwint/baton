@@ -28,6 +28,25 @@ npm run orchestrate -- "plan and implement X" --cwd /path/to/target/repo
 npm run orchestrate -- "discovery pass" --cwd /path/to/target/repo --offline
 ```
 
+### Outward-facing actions
+
+Nobody is there to approve a push or a pull request in a headless run, so the runtime blocks them: `git push`,
+`gh`/`glab` commands that change something, publishing with the common package tools, `curl`/`wget` writes to
+any address not visibly on this machine, package scripts named `publish` or `deploy`, and MCP
+tools whose names say they change tickets, pull requests or messages. Baton does the local work, and reports
+the blocked step for you to do. To allow them, add the flag to that run:
+
+```bash
+npm run orchestrate -- "open a pull request for the current branch" --cwd /path/to/target/repo --allow-outward
+```
+
+The flag removes the block for the whole run. Baton is then told to do only what the task explicitly asks for,
+but nothing enforces that.
+
+The block stops the ordinary ways of doing these things, not every possible one. It does not recognize a shell script
+that pushes, less common release tools (`mvn deploy`, `goreleaser`), network calls made from Python or Node, or deploy and remote-copy tools (`terraform`, `vercel`,
+`aws`, `ssh`, `scp`). For a hard guarantee, run without push or API credentials.
+
 ## Cost and model tuning
 
 LLM-backed runs: the coordinator loop dominates, so it defaults to **Sonnet at medium effort** with a
