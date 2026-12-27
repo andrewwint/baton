@@ -4,6 +4,52 @@ Notable changes to Baton. From 1.0.0 the public contract is stable and changes f
 versioning; the surface frozen at 1.0 was the loop and routing gate, the lane map and four bundled
 agents (a fifth, `security-review`, added in 1.1.0), the `RunRecord` ledger shape, and MCP-via-`.mcp.json`.
 
+## 1.4.0 - headless runs can't push unapproved, and the gate waits for background lanes
+
+Minor. **Existing installs must re-run the installer**, because there are two new hook entries, and a
+headless run that is meant to push now needs a flag. The frozen 1.0 contract (loop and routing gate, lane
+map, `RunRecord` shape, MCP-via-`.mcp.json`) is unchanged.
+
+**Upgrading**
+
+- Re-run `bash tools/install.sh --global` (or `hooks/wire_interactive.py`) and restart Claude Code.
+  `baton doctor` reports red until the new hook entries are present.
+- Add `--allow-outward` to any headless run that is meant to push, open pull requests, change tickets or
+  publish. Without it those steps are now refused.
+
+**What changed**
+
+- **Headless runs refuse outward-facing actions.** The runtime allows Bash with nobody present to approve,
+  and only its prompt said not to push; an eval run pushed a branch anyway, reasoning that the remote was
+  local. A `PreToolUse` hook now refuses `git push`, `gh`/`glab` commands that change something, publishing
+  with the common package tools, `curl`/`wget` writes to addresses not visibly on this machine, package
+  scripts named `publish` or `deploy`, and MCP tools whose names say they change shared things. It covers the
+  manager and its lanes, in `bypassPermissions` mode too, and refuses the call if the check itself fails.
+  `--allow-outward` lifts the block for one run. **Honest limit:** this recognizes the ordinary ways of doing
+  these things and is not a sandbox. Shell scripts, Python or Node code, commands built from variables, and
+  deploy tools get through; deletions still rest on the prompt alone; it can also refuse a harmless command.
+  For a hard guarantee, run without credentials (`docs/usage.md`).
+- **The security gate works with background lanes.** Claude Code now runs lanes in the background by
+  default, and the hooks assumed a lane had finished when they ran. Triage's sensitive areas could go
+  unrecorded, a closeout could say READY seconds after a reviewer started, and `REVIEWED-CLEAN` could be
+  stamped and then frozen before the reviewer reported. Triage is now also read from `SubagentStop` and
+  `SubagentHandback`; closeouts are marked `(interim)` and NOT READY while lanes run; and verdicts are
+  withheld until this session's lanes finish, then derived again if the facts change. Malformed facts are
+  stamped `UNVERIFIED-SEAM` instead of crashing. **Honest limit:** the gate judges only what is recorded, so
+  a finding the manager never writes down is not caught, and verdicts stamped by earlier versions are not
+  recalculated.
+- **Review and research lanes state their effort.** `code-reviewer`, `researcher` and `security-review` run
+  at `effort: high`; `BATON_EFFORT_<LANE>` overrides it in the runtime. The Claude Agent SDK moves from
+  `^0.3.149` to `^0.3.358`.
+- **Behavioral evals have a real project to work in.** Every case used to run in an empty folder, so a score
+  said little about Baton. Cases now get a small project, a throwaway `origin` and a stub `gh`, and the judge
+  sees commits, pushes and the diff. The judge and fault-catch use current models. One live pass scored 6 of
+  14: in three of the misses Baton fell short (the push above, lanes sharing a findings file, and no
+  researcher lane or confidence rating), and in five the eval looks too strict or can't see enough. No
+  assertion was loosened. Scores are not comparable with earlier versions, and one pass is a check, not a
+  baseline. After the push fix, that case passed 2 of 3 runs on the final version; none pushed, and the
+  miss held back correctly but did not draft the pull request text.
+
 ## 1.3.5 - the review lane verifies a parity claim, and reads a report from what was sent
 
 Patch. Two review-lane refinements and a release-doc correction. No change to the frozen 1.0 contract —
