@@ -17,6 +17,9 @@ const EXPECTED = {
   "security-review": "opus",     // 5th bundled lane
 };
 
+// Silent-failure lanes pin effort; the rest leave it unset.
+const EXPECTED_EFFORT = { "code-reviewer": "high", researcher: "high", "security-review": "high" };
+
 const lanes = await loadLanes(agentsDir);
 let failures = 0;
 
@@ -31,11 +34,15 @@ for (const [name, model] of Object.entries(EXPECTED)) {
     console.error(`FAIL: ${name} model=${lane.model ?? "inherit"}, expected ${model ?? "inherit"}`);
     failures++;
   }
+  if (lane.effort !== EXPECTED_EFFORT[name]) {
+    console.error(`FAIL: ${name} effort=${lane.effort ?? "unset"}, expected ${EXPECTED_EFFORT[name] ?? "unset"}`);
+    failures++;
+  }
   if (!lane.description || !lane.prompt) {
     console.error(`FAIL: ${name} missing description or prompt`);
     failures++;
   }
-  console.log(`ok  ${name}: model=${lane.model ?? "inherit"} tools=[${(lane.tools ?? []).join(", ")}]`);
+  console.log(`ok  ${name}: model=${lane.model ?? "inherit"} effort=${lane.effort ?? "unset"} tools=[${(lane.tools ?? []).join(", ")}]`);
 }
 
 const extra = Object.keys(lanes).filter((n) => !(n in EXPECTED));
@@ -51,6 +58,17 @@ if (overridden["code-reviewer"].model !== "sonnet") {
   console.log("ok  override: BATON_MODEL_CODE_REVIEWER=sonnet flips code-reviewer opus→sonnet");
 }
 delete process.env.BATON_MODEL_CODE_REVIEWER;
+
+// Per-lane effort override (BATON_EFFORT_<LANE>) — raises a lane above its pinned effort.
+process.env.BATON_EFFORT_CODE_REVIEWER = "xhigh";
+const raised = (await loadLanes(agentsDir))["code-reviewer"].effort;
+if (raised !== "xhigh") {
+  console.error(`FAIL: BATON_EFFORT_CODE_REVIEWER=xhigh did not override (got ${raised})`);
+  failures++;
+} else {
+  console.log("ok  override: BATON_EFFORT_CODE_REVIEWER=xhigh raises code-reviewer high→xhigh");
+}
+delete process.env.BATON_EFFORT_CODE_REVIEWER;
 
 if (failures) {
   console.error(`\nsmoke FAILED (${failures} problem${failures === 1 ? "" : "s"})`);

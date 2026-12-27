@@ -73,7 +73,7 @@ const useApi = Boolean(API_KEY) && !forceLocal;
 const MODEL = envAlias("MODEL", "haiku");
 const EFFORT = envAlias("EFFORT", "low");
 const MAX_TURNS = envAlias("MAX_TURNS", "12");
-const API_JUDGE_MODEL = process.env.EVAL_JUDGE_MODEL || "claude-haiku-4-5-20251001";
+const API_JUDGE_MODEL = process.env.EVAL_JUDGE_MODEL || "claude-haiku-5-5";
 const CLI_MODEL = process.env.EVAL_CLI_MODEL || "haiku";
 const CASE_TIMEOUT = Number(process.env.EVAL_CASE_TIMEOUT_MS) || 180_000; // per-case time box
 
@@ -160,10 +160,11 @@ async function judgeViaApi(prompt) {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: API_JUDGE_MODEL, max_tokens: 1024, messages: [{ role: "user", content: prompt }] }),
+    body: JSON.stringify({ model: API_JUDGE_MODEL, max_tokens: 8192, messages: [{ role: "user", content: prompt }] }),
   });
   if (!res.ok) throw new Error(`judge API ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const data = await res.json();
+  if (data.stop_reason !== "end_turn") throw new Error(`judge stopped early: ${data.stop_reason}`);
   return (data.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
 }
 async function judgeViaClaude(prompt) {

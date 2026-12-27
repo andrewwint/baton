@@ -33,12 +33,15 @@ export function parseFrontmatter(md: string): {
  * sonnet while the frontmatter default stays `opus`. This is what lets the harness run
  * the opus-vs-sonnet code-reviewer ablation (which the §2.2 attribution question needs)
  * from config, not a hardcoded model. `inherit` → main model.
+ * `BATON_EFFORT_<LANE>` does the same for that lane's `effort:`.
  */
-function laneModelOverride(name: string): string | undefined {
-  const suffix = "MODEL_" + name.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
+function laneOverride(kind: "MODEL" | "EFFORT", name: string): string | undefined {
+  const suffix = `${kind}_` + name.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
   const v = envAlias(suffix);
   return v && v.trim() ? v.trim() : undefined;
 }
+
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 /**
  * Load the bundled lane agents (agents/*.md) as programmatic AgentDefinitions.
@@ -73,14 +76,21 @@ export async function loadLanes(
 
     // `BATON_MODEL_<LANE>` env override wins; else `model:` in frontmatter pins the lane;
     // omit or `inherit` (from either source) → main model.
-    const modelRaw = laneModelOverride(name) ?? fm.model;
+    const modelRaw = laneOverride("MODEL", name) ?? fm.model;
     const model = modelRaw && modelRaw !== "inherit" ? modelRaw : undefined;
+
+    // `BATON_EFFORT_<LANE>` env override wins; else `effort:` in frontmatter pins the lane.
+    // An unrecognized value is skipped; none left → not set.
+    const effortEnv = laneOverride("EFFORT", name);
+    const effort =
+      EFFORTS.find((e) => e === effortEnv) ?? EFFORTS.find((e) => e === fm.effort);
 
     lanes[name] = {
       description: fm.description,
       prompt: body,
       ...(tools ? { tools } : {}),
       ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
     };
   }
 

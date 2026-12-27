@@ -162,7 +162,7 @@ export function buildReviewPrompt(sourcesBlock) {
   ].join("\n");
 }
 
-export async function reviewViaApi({ prompt, apiKey, model, maxTokens = 1500 }) {
+export async function reviewViaApi({ prompt, apiKey, model, maxTokens = 16000 }) {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
@@ -170,6 +170,8 @@ export async function reviewViaApi({ prompt, apiKey, model, maxTokens = 1500 }) 
   });
   if (!res.ok) throw new Error(`review API ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const data = await res.json();
+  // A truncated or refused review is an error, not a missed defect.
+  if (data.stop_reason !== "end_turn") throw new Error(`review stopped early: ${data.stop_reason}`);
   const text = (data.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
   return parseFindings(text);
 }
