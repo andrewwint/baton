@@ -34,6 +34,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime
 
 RUNS_DIR = os.path.join(".agents", "runs")
@@ -233,6 +234,26 @@ def running_lanes(event):
                   if isinstance(t, dict) and t.get("type") in ("subagent", "workflow"))
 
 
+def await_final_stamps(session_id, runs_dir=RUNS_DIR, timeout=2.0):
+    """Wait, briefly, for disposition_gate.py to replace the interim stamps THIS session's lanes left. Both
+    hooks run in parallel at the Stop that finalizes them, and that Stop may be the session's last, so there
+    may be no later closeout to correct a stale "(interim)". Other sessions' interim stamps stay as they are
+    (the gate leaves them alone), so they are not waited for. Gives up at `timeout`; the label then stands."""
+    def pending():
+        for path in glob.glob(os.path.join(runs_dir, "*", "disposition.json")):
+            try:
+                with open(path) as f:
+                    rec = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if isinstance(rec, dict) and rec.get("_interim") and rec.get("_interim_session") == session_id:
+                return True
+        return False
+    deadline = time.monotonic() + timeout
+    while pending() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
 def closeout_body(ts, lanes, seams, verdicts, running=()):
     """The human-readable closeout block, WITHOUT the signature marker (added by closeout_block).
 
@@ -330,7 +351,10 @@ def _run():
     event = read_event()
     hook = event.get("hook_event_name")
     if hook == "Stop":
-        path = handle_stop(running=running_lanes(event))
+        running = running_lanes(event)
+        if not running:
+            await_final_stamps(event.get("session_id"))
+        path = handle_stop(running=running)
         if path:
             # Surface the trail path. Write to STDERR, not stdout: Claude Code may try to parse a Stop
             # hook's stdout as a JSON decision object, and non-JSON there triggers a "JSON validation

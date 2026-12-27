@@ -6,7 +6,7 @@
 // leaving the ledger empty and over-firing every genuine contract). This runs both Python hooks through
 // their real stdin -> file -> stdin flow in a temp workspace, so a matcher/wiring/format regression is
 // a CI failure, not something a reviewer must remember to check. No model call.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
@@ -317,6 +317,32 @@ try {
   gate("workflow");
   ck("a non-clearing verdict is not softened while lanes run",
      verdict() === "IDENTIFIED-UNRESOLVED" && rec()._interim === true);
+  // The closeout runs in parallel with the gate, so it must wait for the final stamp, not log a stale interim.
+  const LEDGER_MD = path.join(ws, ".agents", "runs", "ledger.md");
+  const closeout = (session_id) => new Promise((resolve) => {
+    const started = Date.now();
+    const p = spawn("python3", [path.join(HOOKS, "ledger.py")],
+                    { cwd: ws, env: { ...process.env, HOME: cleanHome }, stdio: ["pipe", "ignore", "ignore"] });
+    p.on("close", () => resolve(Date.now() - started));
+    p.stdin.end(JSON.stringify({ hook_event_name: "Stop", session_id, background_tasks: [] }));
+  });
+  const lastCloseout = () => fs.readFileSync(LEDGER_MD, "utf8").split("## closeout").pop();
+  writeDisposition(reviewed);
+  gate("subagent");
+  const logged = closeout("s1");
+  await new Promise((r) => setTimeout(r, 400)); // the gate loses the race
+  gate();
+  await logged;
+  ck("closeout waits for the gate's final verdict instead of logging a stale interim",
+     /run1` → REVIEWED-CLEAN/.test(lastCloseout()) && !lastCloseout().includes("(interim)"));
+  writeDisposition(reviewed);
+  gate("subagent");
+  const waited = await closeout("s2");
+  ck("another session's interim record is labelled, not waited for",
+     lastCloseout().includes("UNVERIFIED-SEAM (interim)") && waited < 1500);
+  const gaveUp = await closeout("s1");
+  ck("closeout gives up when the gate never finalizes", gaveUp >= 1900 && gaveUp < 6000);
+
   // Every clearing verdict is withheld, and the model's own basis survives the interim stamp.
   run(SIDECAR, JSON.stringify({ tool_name: "Agent", tool_input: { subagent_type: "security-review" }, tool_response: {} }));
   const contracted = { ...reviewed, seams_triaged: [{ class: "authz", contract_source: "specialist", contract_lane: "security-review lane" }] };
