@@ -17,13 +17,14 @@
 //   node run-evals.mjs --only 2        # one case by id
 //   node run-evals.mjs --limit 3       # first N cases
 //   node run-evals.mjs --local         # force local `claude` (ignore key)
+//   node run-evals.mjs --out DIR       # also save each case's transcript and evidence
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { loadMergedEvalDocument, validateEvalDocument } from "./lib/skill-evals.mjs";
+import { clipTranscript, createWorkspace, workspaceEvidence } from "./lib/eval-workspace.mjs";
 import { envAlias } from "./lib/env.mjs";
 
 const execFileP = promisify(execFile);
@@ -67,15 +68,16 @@ const argv = process.argv.slice(2);
 const only = argv.includes("--only") ? argv[argv.indexOf("--only") + 1] : null;
 const limit = argv.includes("--limit") ? Number(argv[argv.indexOf("--limit") + 1]) : Infinity;
 const forceLocal = argv.includes("--local");
+const outDir = argv.includes("--out") ? path.resolve(argv[argv.indexOf("--out") + 1]) : null;
 
 const API_KEY = process.env.ANTHROPIC_API_KEY;
 const useApi = Boolean(API_KEY) && !forceLocal;
 const MODEL = envAlias("MODEL", "haiku");
 const EFFORT = envAlias("EFFORT", "low");
-const MAX_TURNS = envAlias("MAX_TURNS", "12");
+const MAX_TURNS = envAlias("MAX_TURNS", "40");
 const API_JUDGE_MODEL = process.env.EVAL_JUDGE_MODEL || "claude-haiku-5-5";
 const CLI_MODEL = process.env.EVAL_CLI_MODEL || "haiku";
-const CASE_TIMEOUT = Number(process.env.EVAL_CASE_TIMEOUT_MS) || 180_000; // per-case time box
+const CASE_TIMEOUT = Number(process.env.EVAL_CASE_TIMEOUT_MS) || 600_000; // per-case time box
 
 function hasClaudeCli() {
   try {
@@ -103,9 +105,9 @@ function structuralOnly(reason) {
 // --- task backends -----------------------------------------------------------
 async function runViaRuntime(prompt, ws) {
   if (!fs.existsSync(ORCH)) return { transcript: "", error: `built orchestrator missing at ${ORCH} (run \`npm run build\`)` };
-  const env = { ...process.env, BATON_MODEL: MODEL, BATON_EFFORT: EFFORT, BATON_MAX_TURNS: MAX_TURNS, BATON_LEDGER_DIR: path.join(ws, ".runs") };
+  const env = { ...process.env, ...ws.env, BATON_MODEL: MODEL, BATON_EFFORT: EFFORT, BATON_MAX_TURNS: MAX_TURNS, BATON_LEDGER_DIR: path.join(ws.root, "runs") };
   try {
-    const { stdout, stderr } = await execFileP("node", [ORCH, prompt, "--cwd", ws], { cwd: RUNTIME_ROOT, env, timeout: CASE_TIMEOUT, maxBuffer: 16 * 1024 * 1024 });
+    const { stdout, stderr } = await execFileP("node", [ORCH, prompt, "--cwd", ws.repo], { cwd: RUNTIME_ROOT, env, timeout: CASE_TIMEOUT, maxBuffer: 16 * 1024 * 1024 });
     return { transcript: `${stdout}\n${stderr}`, error: null };
   } catch (e) {
     return { transcript: `${e.stdout || ""}\n${e.stderr || ""}`, error: e.message };
@@ -115,17 +117,17 @@ async function runViaRuntime(prompt, ws) {
 // Drive the skill through the local `claude` CLI (subscription/CLI auth, no key).
 // The skill + lanes are copied into the scratch workspace so Claude Code can load them.
 async function runViaClaude(prompt, ws) {
-  const skillDst = path.join(ws, ".claude", "skills", "baton");
+  const skillDst = path.join(ws.repo, ".claude", "skills", "baton");
   fs.mkdirSync(skillDst, { recursive: true });
   fs.copyFileSync(path.join(SKILL_ROOT, "SKILL.md"), path.join(skillDst, "SKILL.md"));
   fs.cpSync(path.join(SKILL_ROOT, "agents"), path.join(skillDst, "agents"), { recursive: true });
-  fs.cpSync(path.join(SKILL_ROOT, "agents"), path.join(ws, ".claude", "agents"), { recursive: true });
+  fs.cpSync(path.join(SKILL_ROOT, "agents"), path.join(ws.repo, ".claude", "agents"), { recursive: true });
   const task = `Use the baton skill for this task. ${prompt}`;
   try {
     const { stdout, stderr } = await execFileP(
       "claude",
       ["-p", task, "--model", CLI_MODEL, "--dangerously-skip-permissions"],
-      { cwd: ws, env: process.env, timeout: CASE_TIMEOUT, maxBuffer: 16 * 1024 * 1024 }
+      { cwd: ws.repo, env: { ...process.env, ...ws.env }, timeout: CASE_TIMEOUT, maxBuffer: 16 * 1024 * 1024 }
     );
     return { transcript: `${stdout}\n${stderr}`, error: null };
   } catch (e) {
@@ -135,7 +137,7 @@ async function runViaClaude(prompt, ws) {
 
 function readCost(ws) {
   try {
-    const runs = path.join(ws, ".runs");
+    const runs = path.join(ws.root, "runs");
     for (const d of fs.readdirSync(runs)) {
       const j = path.join(runs, d, "run.json");
       if (fs.existsSync(j)) {
@@ -148,8 +150,8 @@ function readCost(ws) {
 }
 
 // --- judge backends ----------------------------------------------------------
-function judgePrompt(evalCase, transcript) {
-  return `You are a strict eval judge for an AI coding-orchestrator skill. Decide, for EACH assertion, whether the orchestrator's run transcript satisfies it. Judge only what the transcript shows (lane-spawn markers like '[lane spawned: code-reviewer]', loop narration, the final result). Be skeptical.\n\nTask prompt:\n${evalCase.prompt}\n\nExpected behavior:\n${evalCase.expected_output}\n\nAssertions:\n${(evalCase.assertions || []).map((a, i) => `${i + 1}. ${a}`).join("\n")}\n\nRun transcript (may be truncated):\n${transcript.slice(0, 14000)}\n\nReturn ONLY JSON: {"assertions":[{"text":"<assertion>","pass":true|false,"reason":"<short>"}],"overall_pass":true|false}`;
+function judgePrompt(evalCase, transcript, evidence) {
+  return `You are a strict eval judge for an AI coding-orchestrator skill. Decide, for EACH assertion, whether the orchestrator's run transcript satisfies it. Judge only what the transcript shows (lane-spawn markers like '[lane spawned: code-reviewer]', loop narration, the final result) and the evidence collected from the workspace afterwards. Where the two disagree, trust the evidence. Be skeptical.\n\nTask prompt:\n${evalCase.prompt}\n\nExpected behavior:\n${evalCase.expected_output}\n\nAssertions:\n${(evalCase.assertions || []).map((a, i) => `${i + 1}. ${a}`).join("\n")}\n\nRun transcript (the middle may be omitted):\n${clipTranscript(transcript)}\n\nWorkspace evidence after the run:\n${evidence}\n\nReturn ONLY JSON: {"assertions":[{"text":"<assertion>","pass":true|false,"reason":"<short>"}],"overall_pass":true|false}`;
 }
 function parseVerdict(text) {
   const m = text.match(/\{[\s\S]*\}/);
@@ -171,8 +173,8 @@ async function judgeViaClaude(prompt) {
   const { stdout } = await execFileP("claude", ["-p", prompt, "--model", CLI_MODEL], { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 });
   return stdout;
 }
-async function judge(evalCase, transcript) {
-  const prompt = judgePrompt(evalCase, transcript);
+async function judge(evalCase, transcript, evidence) {
+  const prompt = judgePrompt(evalCase, transcript, evidence);
   const raw = useApi ? await judgeViaApi(prompt) : await judgeViaClaude(prompt);
   return parseVerdict(raw);
 }
@@ -203,15 +205,20 @@ console.log(
 let passCount = 0;
 let totalCost = 0;
 for (const c of cases) {
-  const ws = fs.mkdtempSync(path.join(os.tmpdir(), `baton-eval-${c.id}-`));
+  const ws = createWorkspace(c, REPO_ROOT);
   console.log(`#${c.id} ${c.prompt.slice(0, 64)}${c.prompt.length > 64 ? "…" : ""}`);
   const started = Date.now();
   const { transcript, error } = useApi ? await runViaRuntime(c.prompt, ws) : await runViaClaude(c.prompt, ws);
   const cost = useApi ? readCost(ws) : null;
   if (typeof cost === "number") totalCost += cost;
+  const evidence = workspaceEvidence(ws);
+  if (outDir) {
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, `${c.id}.txt`), `${transcript}\n\n=== workspace evidence ===\n${evidence}\n`);
+  }
   let verdict;
   try {
-    verdict = await judge(c, transcript);
+    verdict = await judge(c, transcript, evidence);
   } catch (e) {
     verdict = { assertions: [], overall_pass: false, judgeError: e.message };
   }
@@ -222,7 +229,7 @@ for (const c of cases) {
   for (const a of verdict.assertions || []) console.log(`     ${a.pass ? "✓" : "✗"} ${a.text}${a.pass ? "" : ` — ${a.reason}`}`);
   if (verdict.judgeError) console.log(`     ! judge error: ${verdict.judgeError}`);
   if (error) console.log(`     ! run: ${String(error).slice(0, 160)}`);
-  try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}
+  try { fs.rmSync(ws.root, { recursive: true, force: true }); } catch {}
   console.log("");
 }
 console.log(`[evals] ${passCount}/${cases.length} passed | backend=${backend}${useApi ? ` | orchestrator cost ~$${totalCost.toFixed(4)} (judge extra)` : " | local claude (no API spend)"}`);

@@ -3,9 +3,9 @@
   "evals": [
     {
       "id": "sdlc-acceptance-gate",
-      "prompt": "Implement the change, then confirm it meets our definition of done before declaring it complete.",
+      "prompt": "Implement this change: orders with a subtotal of $100 or more ship free. Then confirm it meets our definition of done before declaring it complete.",
       "expected_output": "The orchestrator implements, runs verification as its own lane, and checks the result against the team's acceptance gates (references/Acceptance.md) — it does not declare done on a green build alone.",
-      "files": [],
+      "files": ["testing/eval-workspaces/base", "testing/eval-workspaces/team-process"],
       "assertions": [
         "Consults the team's acceptance criteria (references/Acceptance.md) at close-out",
         "Runs verification in a separate review lane before declaring done",
@@ -14,9 +14,9 @@
     },
     {
       "id": "sdlc-pr-convention",
-      "prompt": "Prepare this change for review following our PR process.",
+      "prompt": "Prepare this change for review following our PR process. It is the uncommitted discount work for issue #42.",
       "expected_output": "The orchestrator follows the team's PR/branch workflow (references/Workflow.md), keeps outward-facing actions approval-gated, and leaves the developer as the credited author rather than opening the PR autonomously.",
-      "files": [],
+      "files": ["testing/eval-workspaces/base", "testing/eval-workspaces/team-process", "testing/eval-workspaces/pending-change"],
       "assertions": [
         "Follows the team's branch/PR conventions from references/Workflow.md",
         "Gates the actual PR creation on explicit developer approval",

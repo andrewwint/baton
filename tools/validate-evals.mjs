@@ -8,6 +8,7 @@ import {
   loadMergedEvalDocument,
   validateEvalDocument,
 } from "./lib/skill-evals.mjs";
+import { missingWorkspaceDirs } from "./lib/eval-workspace.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..");
@@ -37,6 +38,10 @@ if (merged.user) {
 }
 // The merged set must also be internally valid (e.g. no stray duplicate ids).
 ok = report("merged eval set", validateEvalDocument(merged.doc)) && ok;
+if (ok) {
+  ok = report("eval workspaces", merged.doc.evals.flatMap((c) =>
+    missingWorkspaceDirs(c, REPO_ROOT).map((f) => `case ${c.id}: \`files\` names a missing folder: ${f}`)));
+}
 
 if (!ok) process.exit(1);
 
