@@ -41,6 +41,10 @@ map, `RunRecord` shape, MCP-via-`.mcp.json`) is unchanged.
 - **Review and research lanes state their effort.** `code-reviewer`, `researcher` and `security-review` run
   at `effort: high`; `BATON_EFFORT_<LANE>` overrides it in the runtime. The Claude Agent SDK moves from
   `^0.3.149` to `^0.3.358`.
+- **Vulnerable dependencies are updated.** `npm audit` flagged 10 indirect dependencies of the headless
+  runtime, 2 of them critical (`cross-spawn`, `proxy-addr`); 1.3.5 has the same count. The lockfile now
+  resolves to fixed versions and the audit is clean. Whether Baton ever reached the vulnerable code was not
+  checked.
 - **Behavioral evals have a real project to work in.** Every case used to run in an empty folder, so a score
   said little about Baton. Cases now get a small project, a throwaway `origin` and a stub `gh`, and the judge
   sees commits, pushes and the diff. The judge and fault-catch use current models. One live pass scored 6 of
