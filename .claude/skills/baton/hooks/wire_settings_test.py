@@ -6,6 +6,7 @@ Run: python3 wire_settings_test.py
 """
 import json
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -53,6 +54,19 @@ with tempfile.TemporaryDirectory() as t:
     check("preserved top-level key (model)", c.get("model"), "opus")
     check("preserved user's own Stop hook", any("echo mine" in h["command"] for g in c["hooks"]["Stop"] for h in g["hooks"]), True)
     check("added baton Stop hook alongside", wired(c, "Stop", "disposition_gate.py"), True)
+
+print("A2. rows on events that can BLOCK never do, even when the relative script path does not resolve")
+with tempfile.TemporaryDirectory() as t:
+    ws.wire(t, "baton")
+    hooks = settings(t)["hooks"]
+    check("PreToolUse matches only the handback tool", [g.get("matcher") for g in hooks["PreToolUse"]],
+          ["SubagentHandback"])
+    for event in ("PreToolUse", "SubagentStop"):
+        for g in hooks[event]:
+            for h in g["hooks"]:
+                rc = subprocess.run(h["command"], shell=True, cwd=t, input="{}", text=True,
+                                    capture_output=True).returncode  # t has no .claude/skills -> missing script
+                check(f"{event} exits 0 with the script missing", rc, 0)
 
 print("B. never clobber an UNPARSEABLE existing config (the data-loss fix)")
 with tempfile.TemporaryDirectory() as t:

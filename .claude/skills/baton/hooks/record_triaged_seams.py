@@ -134,14 +134,16 @@ def response_text(event):
 def lane_text(event, text):
     """`text` a lane delivered itself (SubagentStop / SubagentHandback events), or "" when it is not a triage
     result. These events fire for EVERY agent, so a reviewer quoting the format must not trip the gate: a lane
-    not named `triage` counts only if the contract line opens its last non-blank line, where the triage prompt
-    puts it. Claude Code's internal agents have no agent_type and never count."""
+    not named `triage` (e.g. the general-purpose fallback) counts only if the contract line opens its last
+    non-blank line, where the triage prompt puts it, ignoring markdown around it (code fence, backticks, bold,
+    bullet, quote). Claude Code's internal agents have no agent_type and never count."""
     agent = event.get("agent_type")
     if not agent or not isinstance(text, str):
         return ""
-    if agent == "triage":
+    if str(agent).split(":")[-1].lower() == "triage":  # plugin agents are named `<plugin>:<agent>`
         return text
-    last = (text.strip().splitlines() or [""])[-1].strip()
+    lines = [ln.lstrip(" \t*`>-").rstrip(" \t*`") for ln in text.splitlines()]
+    last = next((ln for ln in reversed(lines) if ln), "")  # a bare closing fence strips to "" and is skipped
     return last if _SEAMS_LINE.match(last) else ""
 
 

@@ -258,6 +258,18 @@ try {
   ck("a reviewer or internal agent quoting the format records nothing", ledger() === "");
   stop("general-purpose", "Size: small\nTRIAGE-SEAMS: authz@x\n");
   ck("a non-triage lane ending on the contract line is still recorded", ledger().includes('"authz"'));
+  for (const [name, text] of [["fenced", "Size: small\n```\nTRIAGE-SEAMS: authz@x\n```\n"],
+                              ["bold", "**TRIAGE-SEAMS: authz@x**"], ["bulleted code", "- `TRIAGE-SEAMS: authz@x`"]]) {
+    clearTriageLedger();
+    stop("general-purpose", text);
+    ck(`a fallback lane's ${name} contract line is recorded cleanly`,
+       ledger().includes('"authz"') && ledger().includes('"hint": "x"') && !ledger().includes("malformed"));
+  }
+  for (const type of ["triage", "baton:triage"]) {
+    clearTriageLedger();
+    stop(type, "TRIAGE-SEAMS: authz@x\nHappy to expand.");
+    ck(`${type} lane's line is recorded even when not last`, ledger().includes('"authz"'));
+  }
 
   //  5h. foreground: the result also echoes the prompt, which is not the reply.
   clearTriageLedger();

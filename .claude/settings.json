@@ -25,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 .claude/skills/baton/hooks/record_triaged_seams.py"
+            "command": "python3 .claude/skills/baton/hooks/record_triaged_seams.py || true"
           }
         ]
       }
@@ -35,7 +35,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 .claude/skills/baton/hooks/record_triaged_seams.py"
+            "command": "python3 .claude/skills/baton/hooks/record_triaged_seams.py || true"
           }
         ]
       }

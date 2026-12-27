@@ -117,7 +117,13 @@ def wire(target, skill, base=None, exclude=()):
         if not isinstance(existing, list):
             print(f"error: hooks.{event} is not a list — refusing to clobber", file=sys.stderr)
             return 1
-        entry = {"hooks": [{"type": "command", "command": _command(skill, script, base)}]}
+        command = _command(skill, script, base)
+        if event in ("PreToolUse", "SubagentStop"):
+            # These events can BLOCK: exit 2 denies the tool call, and python3 exits 2 when a relative script
+            # path does not resolve (a lane in a worktree, a session cd'd elsewhere). Recording must never
+            # stop a lane from delivering its report.
+            command += " || true"
+        entry = {"hooks": [{"type": "command", "command": command}]}
         if matcher is not None:
             entry["matcher"] = matcher
         existing.append(entry)
