@@ -279,6 +279,84 @@ try {
                      content: [{ type: "text", text: "All good." }] },
   }));
   ck("a completed result's echoed prompt records nothing", ledger() === "");
+
+  // 6. A verdict must not outrun its review: Stop also fires while background lanes are still running.
+  wire(true);
+  clearLedger();
+  run(SIDECAR, JSON.stringify({ tool_name: "Agent", tool_input: { subagent_type: "code-reviewer" },
+                                tool_response: { status: "async_launched", agentId: "rev-00000001" } }));
+  const REC = path.join(ws, ".agents", "runs", "run1", "disposition.json");
+  const rec = () => JSON.parse(fs.readFileSync(REC, "utf8"));
+  const edit = (patch) => fs.writeFileSync(REC, JSON.stringify({ ...rec(), ...patch }));
+  let session = "s1";
+  const gate = (...types) => run(GATE, JSON.stringify({ hook_event_name: "Stop", session_id: session,
+    background_tasks: types.map((type) => ({ id: "t", type, status: "running", agent_type: "code-reviewer" })) }));
+  const reviewed = { run_id: "run1", verdict: "READY", exposures: [],
+                     seams_triaged: [{ class: "authz", contract_source: "none" }] };
+  const exposure = { id: "x", seam_class: "authz", contract_source: "none", disposition: "none", disposer: "none" };
+
+  writeDisposition(reviewed);
+  gate("subagent");
+  ck("reviewer still running -> clearing verdict withheld as interim UNVERIFIED-SEAM",
+     verdict() === "UNVERIFIED-SEAM" && rec()._interim === true && /REVIEWED-CLEAN is withheld/.test(rec().verdict_basis));
+  gate("shell");
+  ck("reviewer finished, facts unchanged -> REVIEWED-CLEAN (a shell does not hold it back)",
+     verdict() === "REVIEWED-CLEAN" && rec()._interim === false);
+  ck("the model's own token survives re-stamping", rec().verdict_emitted === "READY");
+  const settled = fs.readFileSync(REC, "utf8");
+  gate("subagent");
+  ck("a later lane does not reopen a final, unchanged record", fs.readFileSync(REC, "utf8") === settled);
+  edit({ exposures: [exposure] });
+  gate();
+  ck("exposure added after the stamp -> re-derived, no longer clean", verdict() === "IDENTIFIED-UNRESOLVED");
+  edit({ verdict: "READY" });
+  gate();
+  ck("verdict overwritten after the stamp -> restored from the facts",
+     verdict() === "IDENTIFIED-UNRESOLVED" && rec().verdict_emitted === "READY");
+  writeDisposition({ ...reviewed, exposures: [exposure] });
+  gate("workflow");
+  ck("a non-clearing verdict is not softened while lanes run",
+     verdict() === "IDENTIFIED-UNRESOLVED" && rec()._interim === true);
+  // Every clearing verdict is withheld, and the model's own basis survives the interim stamp.
+  run(SIDECAR, JSON.stringify({ tool_name: "Agent", tool_input: { subagent_type: "security-review" }, tool_response: {} }));
+  const contracted = { ...reviewed, seams_triaged: [{ class: "authz", contract_source: "specialist", contract_lane: "security-review lane" }] };
+  const accepted = { ...contracted, verdict_basis: "human accepted, ref T-1", exposures: [
+    { ...exposure, contract_source: "human", disposition: "disposed-acceptable", disposer: "human" }] };
+  for (const [name, r] of [["READY", contracted], ["ACCEPTED-WITH-NOTE", accepted]]) {
+    writeDisposition(r);
+    gate("subagent");
+    const held = verdict();
+    gate();
+    ck(`${name} is withheld while a lane runs, then granted`, held === "UNVERIFIED-SEAM" && verdict() === name);
+  }
+  ck("the model's own verdict_basis survives an interim stamp", rec().verdict_basis === "human accepted, ref T-1");
+  writeDisposition(reviewed);
+  gate();
+  edit({ seams_triaged: [{ ...reviewed.seams_triaged[0], named_exposures: ["cross-tenant read"] }] });
+  gate();
+  ck("a finding named on the seam after the stamp -> re-derived", verdict() === "IDENTIFIED-UNRESOLVED");
+  for (const bad of [["cross-tenant leak"], "leak", { id: "x" }, [null]]) {
+    writeDisposition(reviewed);
+    gate();
+    edit({ exposures: bad });
+    gate(); // run() throws on a non-zero exit
+    ck(`malformed exposures ${JSON.stringify(bad)} after the stamp -> not clean`, verdict() === "UNVERIFIED-SEAM");
+  }
+  writeDisposition(reviewed);
+  gate("subagent");
+  const waiting = fs.readFileSync(REC, "utf8");
+  session = "s2";
+  gate();
+  ck("another session cannot finalize an interim record", fs.readFileSync(REC, "utf8") === waiting);
+  session = "s1";
+  edit({ seams_triaged: [{ class: "cosmetic" }] });
+  gate();
+  ck("seam dropped while interim -> interim closed, verdict not cleared",
+     rec()._interim === false && verdict() === "UNVERIFIED-SEAM");
+  const legacy = JSON.stringify({ ...reviewed, verdict: "REVIEWED-CLEAN", _stamped: true, exposures: [exposure] });
+  fs.writeFileSync(REC, legacy);
+  gate();
+  ck("a stamp that predates _facts_sha is left alone", fs.readFileSync(REC, "utf8") === legacy);
 } catch (e) {
   ck("e2e flow ran", false);
   console.error(String(e.stdout || e.stderr || e.message));

@@ -237,6 +237,14 @@ with tempfile.TemporaryDirectory() as t:
     check("interim with seams keeps the seam but does not claim coverage",
           "authz" in body and "every triaged seam covered" not in body, True)
 
+with tempfile.TemporaryDirectory() as t:
+    os.chdir(t)
+    seed_disposition("r1", "UNVERIFIED-SEAM")
+    rec_path = os.path.join(L.RUNS_DIR, "r1", "disposition.json")
+    with open(rec_path, "w") as f:
+        json.dump({"run_id": "r1", "verdict": "UNVERIFIED-SEAM", "_interim": True}, f)
+    check("an interim verdict is labelled in the trail", L.collect_verdicts(), [("r1", "UNVERIFIED-SEAM (interim)")])
+
 if failures:
     print(f"\nLEDGER SELFTEST FAILED ({failures})")
     sys.exit(1)

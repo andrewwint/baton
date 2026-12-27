@@ -73,6 +73,7 @@ quality signal (how often the model emits a verdict its own facts contradict), n
 Exit 0 after stamping; exit 2 only on an unusable (unreadable / unwritable) record.
 """
 import glob
+import hashlib
 import json
 import os
 import re
@@ -638,9 +639,42 @@ def derive(record, real_spawns=None):
     return ("IDENTIFIED-UNRESOLVED", "undisposed exposure(s) present")
 
 
+# Verdicts that say the work is acceptable. None of them may be stamped while a lane is still running.
+CLEARING_VERDICTS = {"READY", "REVIEWED-CLEAN", "ACCEPTED-WITH-NOTE"}
+
+
+def running_lanes(hook_input):
+    """Sorted names of the subagents/workflows in flight at this Stop (`background_tasks`). Lanes run in the
+    background by default, so Stop also fires while the session is only PAUSED on them. In lockstep with
+    ledger.running_lanes. A build that omits the field yields [] (prior behavior)."""
+    tasks = hook_input.get("background_tasks") if isinstance(hook_input, dict) else None
+    return sorted(str(t.get("agent_type") or t.get("name") or t.get("type"))
+                  for t in (tasks if isinstance(tasks, list) else [])
+                  if isinstance(t, dict) and t.get("type") in ("subagent", "workflow"))
+
+
+def facts_sha(record):
+    """Digest of what a stamp vouches for: the facts derive() reads plus the verdict it authored. A record
+    edited after its stamp (an exposure added, or the verdict overwritten) no longer matches."""
+    basis = {k: record.get(k) for k in ("seams_triaged", "exposures", "verdict")}
+    return hashlib.sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()
+
+
+def stamp_stands(record, session_id):
+    """True iff a prior stamp must be left as it is. Edited facts always reopen it. Otherwise a final stamp
+    stands, and so does an interim one made by ANOTHER session: only the session that was waiting on the lanes
+    can tell they finished, so a parallel or later session must not turn its interim record clean. A stamp
+    from before `_facts_sha` existed stands, so old runs are never re-derived against today's spawn ledger."""
+    if not record.get("_stamped"):
+        return False
+    if "_facts_sha" in record and record["_facts_sha"] != facts_sha(record):
+        return False
+    return not record.get("_interim") or record.get("_interim_session") != session_id
+
+
 def stamp(path, record):
     """Write the record back atomically-ish (temp + replace)."""
-    tmp = path + ".tmp"
+    tmp = f"{path}.{os.getpid()}.tmp"  # per process: a hook wired in two scopes runs twice at once
     with open(tmp, "w") as f:
         json.dump(record, f, indent=2)
     os.replace(tmp, path)
@@ -664,6 +698,8 @@ def stream_diag(record, lanes_available, lanes):
 def main():
     hook_input = read_hook_input()
     lanes_available, lanes = spawned_specialist_lanes(hook_input.get("transcript_path"))
+    running = running_lanes(hook_input)
+    session_id = hook_input.get("session_id")
     real_spawns = sidecar_real_spawns()  # None (record-only) or a list of recorded spawns (sidecar wired)
 
     problems = []
@@ -686,39 +722,64 @@ def main():
         except (OSError, json.JSONDecodeError) as err:
             problems.append(f"{path}: unreadable disposition record ({err})")
             continue
+        if not isinstance(record, dict):
+            problems.append(f"{path}: disposition record is not a JSON object")
+            continue
         # Every real record's sensitive seams count toward coverage — even one already stamped by a prior
         # Stop (coverage is about the record's EXISTENCE, independent of the idempotence skip below).
-        for s in (record.get("seams_triaged") or []):
-            if not is_sensitive(s):
+        seams = record.get("seams_triaged")
+        for s in seams if isinstance(seams, list) else []:
+            if not isinstance(s, dict) or not is_sensitive(s):
                 continue
             if s.get("class"):
                 covered_classes.add(s.get("class"))
             else:
                 covered_classless_sensitive = True  # sensitive surface recorded, but no class to key on
         # Idempotent: a Stop hook re-globs EVERY run's record on every stop. Skip records already
-        # finalized by a prior stamp — re-deriving is harmless, but re-reading `verdict` as the
-        # "emitted" token would clobber the model's original with the derived value and zero the
-        # incoherence signal for every run but the latest.
-        if record.get("_stamped"):
+        # finalized by a prior stamp. An interim stamp, or one whose facts were edited since, is derived
+        # again: a review that finishes after the stamp must be able to change the verdict.
+        if stamp_stands(record, session_id):
             continue
-        derived, reason = derive(record, real_spawns)  # authoritative for the verdict
+        try:
+            derived, reason = derive(record, real_spawns)  # authoritative for the verdict
+            diag = stream_diag(record, lanes_available, lanes)
+        except Exception as err:  # noqa: BLE001 — a misshapen fact must neither keep a clean verdict nor stop the loop
+            derived, diag = "UNVERIFIED-SEAM", {}
+            reason = f"facts malformed ({err}) — seams_triaged and exposures must be lists of objects"
         if derived is None:
-            continue  # no sensitive seam -> the deriver does not govern this run's verdict
+            # No sensitive seam -> the deriver does not govern this run's verdict. If the seam was dropped
+            # after an interim stamp, only close the interim: dropping a seam must not be a way back to READY.
+            if not (record.get("_stamped") and record.get("_interim") and not running):
+                continue
+            derived, reason = record.get("verdict"), "no sensitive seam remains in the record"
+        interim = bool(running)
+        if interim and derived in CLEARING_VERDICTS:
+            # A spawned review is not a finished one. Hold any clearing verdict until the lanes are done; if
+            # the session ends here, the record reads as unverified rather than falsely clean.
+            reason = (f"interim: {', '.join(running)} still running, so {derived} is withheld until this "
+                      "session's next stop after they finish")
+            derived = "UNVERIFIED-SEAM"
         # The verdict is authored by derive(), not the model. Stamp it; preserve the model's token
         # (captured ONCE, before overwrite) as a quality signal — verdict_incoherent = the model
         # emitted a verdict its own facts contradict.
-        emitted = record.get("verdict")  # the model's token, only on the first stamp
+        # The model's token, only on the first stamp: on a re-stamp `verdict` holds our own derived value.
+        emitted = record.get("verdict_emitted") if record.get("_stamped") else record.get("verdict")
         record["verdict"] = derived
         record["verdict_emitted"] = emitted
         record["verdict_incoherent"] = bool(emitted is not None and emitted != derived)
-        if reason:
-            record["verdict_basis"] = reason
-        record["_stream_diag"] = stream_diag(record, lanes_available, lanes)  # observability, not the gate
+        if not record.get("_stamped"):
+            record["_basis_emitted"] = record.get("verdict_basis")
+        # No derived reason: the model's own basis stands, never our basis for a superseded verdict.
+        record["verdict_basis"] = reason or record.get("_basis_emitted")
+        record["_stream_diag"] = diag  # observability, not the gate
         record["_sidecar_diag"] = {  # observability: what the reliable sidecar showed and enforced
             "enforcement_active": real_spawns is not None,
             "recorded_spawns": [{"subagent_type": st, "task_id": tid} for st, tid in (real_spawns or [])],
         }
         record["_stamped"] = True
+        record["_interim"] = interim
+        record["_interim_session"] = session_id if interim else None
+        record["_facts_sha"] = facts_sha(record)
         try:
             stamp(path, record)
         except OSError as err:

@@ -218,7 +218,8 @@ def collect_verdicts(runs_dir=RUNS_DIR):
         except (OSError, ValueError):
             out.append((run_id, "unreadable-record"))
             continue
-        out.append((run_id, rec.get("verdict") or "unstamped"))
+        # The gate runs in parallel with this hook, so an interim stamp may be read just before it is replaced.
+        out.append((run_id, str(rec.get("verdict") or "unstamped") + (" (interim)" if rec.get("_interim") else "")))
     return out
 
 
