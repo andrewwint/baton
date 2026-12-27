@@ -2,7 +2,7 @@
 """Atomically wire baton's hooks into a target's .claude/settings.json (rebrand task §3).
 
 Merges the four enforcement hooks — Stop (disposition_gate.py), PostToolUse Task|Agent
-(record_lane_spawn.py and record_triaged_seams.py), SessionStart (session_start_guard.py) — plus the
+(record_lane_spawn.py and record_triaged_seams.py, the latter also on SubagentStop and PreToolUse SubagentHandback), SessionStart (session_start_guard.py) — plus the
 operability run-trail hook (ledger.py, wired on BOTH PostToolUse Task|Agent and Stop) into
 <target>/.claude/settings.json, PRESERVING any existing hooks/config and adding each only if not already
 present (idempotent). Writes atomically (temp + replace). Exits 0 only when EVERY (event, script) pairing
@@ -30,6 +30,9 @@ HOOKS = [
     ("Stop", None, "disposition_gate.py"),
     ("PostToolUse", "Task|Agent", "record_lane_spawn.py"),
     ("PostToolUse", "Task|Agent", "record_triaged_seams.py"),
+    # background lanes: the reply arrives at stop or, in auto mode, through the SubagentHandback tool
+    ("SubagentStop", None, "record_triaged_seams.py"),
+    ("PreToolUse", "SubagentHandback", "record_triaged_seams.py"),
     ("SessionStart", None, "session_start_guard.py"),
     ("PostToolUse", "Task|Agent", "ledger.py"),
     ("Stop", None, "ledger.py"),

@@ -133,7 +133,7 @@ def settings_wiring(settings_path, target):
 
     return (wired("Stop", "disposition_gate.py"),
             wired("PostToolUse", "record_lane_spawn.py"),
-            wired("PostToolUse", "record_triaged_seams.py"),
+            all(wired(e, "record_triaged_seams.py") for e in ("PostToolUse", "SubagentStop", "PreToolUse")),
             sha)
 
 
@@ -212,7 +212,7 @@ def doctor(target):
             return False, [f"✗ baton doctor: enforcement fires, but the verification marker could not be "
                            f"written ({e}); the SessionStart guard will report unverified. Fix {marker_path} and re-run."]
         lines.append("✓ Enforcement is wired and firing on this machine")
-        lines.append(f"  • wired:   Stop + PostToolUse (spawn + triage-seam) hooks registered in {settings_path}")
+        lines.append(f"  • wired:   Stop + PostToolUse + SubagentStop + PreToolUse (spawn + triage-seam) hooks registered in {settings_path}")
         lines.append(f"  • firing:  {probe_detail}")
         lines.append(f"  • floor:   fires with the TypeScript runtime absent "
                      f"({'node unresolvable during the probe' if runtime_absent else 'node present, but the probe never invokes it'})")
@@ -230,7 +230,7 @@ def doctor(target):
     if not sidecar_wired:
         lines.append(f"  ✗ PostToolUse hook (record_lane_spawn.py) not registered in {settings_path}")
     if not triage_wired:
-        lines.append(f"  ✗ PostToolUse hook (record_triaged_seams.py) not registered in {settings_path} "
+        lines.append(f"  ✗ PostToolUse + SubagentStop + PreToolUse hook (record_triaged_seams.py) not registered on all three in {settings_path} "
                      "— the completeness gate is silent without it")
     if not probe_ok:
         lines.append(f"  ✗ probe did not fire cleanly: {probe_detail}")

@@ -30,7 +30,7 @@ def check(label, got, want):
         failures += 1
 
 
-def write_settings(target, stop_cmd, sidecar_cmd, triage_cmd="__default__", ledger=False):
+def write_settings(target, stop_cmd, sidecar_cmd, triage_cmd="__default__", ledger=False, triage_events=("SubagentStop", "PreToolUse")):
     # triage_cmd defaults to the real triage sidecar so existing green cases stay green; pass None to omit it.
     if triage_cmd == "__default__":
         triage_cmd = f"python3 {TRIAGE}"
@@ -51,6 +51,8 @@ def write_settings(target, stop_cmd, sidecar_cmd, triage_cmd="__default__", ledg
         cfg["hooks"]["Stop"] = [{"hooks": stop}]
     if post:
         cfg["hooks"]["PostToolUse"] = [{"matcher": "Task|Agent", "hooks": post}]
+    for event in triage_events if triage_cmd is not None else ():
+        cfg["hooks"][event] = [{"hooks": [{"type": "command", "command": triage_cmd}]}]
     with open(os.path.join(target, ".claude", "settings.json"), "w") as f:
         json.dump(cfg, f)
 
@@ -81,6 +83,12 @@ with tempfile.TemporaryDirectory() as t:
     write_settings(t, f"python3 {GATE}", f"python3 {SIDECAR}", triage_cmd="python3 /nope/record_triaged_seams.py")
     _, _, tw, _ = doctor.settings_wiring(os.path.join(t, ".claude", "settings.json"), t)
     check("triage named but path MISSING -> NOT triage_wired", tw, False)
+for events in ((), ("SubagentStop",), ("PreToolUse",)):
+    with tempfile.TemporaryDirectory() as t:
+        # an older install misses background lanes' replies; doctor must not call it green
+        write_settings(t, f"python3 {GATE}", f"python3 {SIDECAR}", triage_events=events)
+        _, _, tw, _ = doctor.settings_wiring(os.path.join(t, ".claude", "settings.json"), t)
+        check(f"triage on PostToolUse + {events} only -> NOT triage_wired", tw, False)
 with tempfile.TemporaryDirectory() as t:
     # a sibling script whose basename != disposition_gate.py must NOT count as wired (code-review basename fix)
     sib = os.path.join(t, "my_disposition_gate.py"); open(sib, "w").write("")

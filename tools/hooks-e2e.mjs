@@ -48,6 +48,12 @@ try {
     const re = new RegExp(e.matcher ?? "");
     return re.test("Task") && re.test("Agent");
   }));
+  ck("settings.json also wires it on SubagentStop (background lanes)",
+     (settings.hooks?.SubagentStop ?? []).some((e) =>
+       (e.hooks ?? []).some((h) => (h.command ?? "").includes("record_triaged_seams"))));
+  ck("settings.json also wires it on PreToolUse SubagentHandback (auto mode)",
+     (settings.hooks?.PreToolUse ?? []).some((e) => new RegExp(e.matcher ?? "").test("SubagentHandback") &&
+       (e.hooks ?? []).some((h) => (h.command ?? "").includes("record_triaged_seams"))));
 } catch (e) {
   ck("shipped settings.json readable", false);
   console.error(String(e.message));
@@ -208,6 +214,59 @@ try {
   run(GATE, "{}");
   ck("malformed TRIAGE-SEAMS line -> UNVERIFIED-SEAM sentinel (fail loud, not silent-drop)",
      fs.existsSync(SENTINEL) && sentinelVerdict() === "UNVERIFIED-SEAM");
+
+  //  5e. BACKGROUND lane (Claude Code's default): PostToolUse carries only a launch receipt, which echoes
+  //      the prompt; the reply arrives at SubagentStop.
+  const TRIAGE_LEDGER = path.join(ws, ".agents", "runs", "triaged_seams.jsonl");
+  clearTriageLedger();
+  fs.rmSync(SENTINEL, { force: true });
+  run(TRIAGE, JSON.stringify({
+    hook_event_name: "PostToolUse", tool_name: "Agent", tool_input: { subagent_type: "triage" },
+    tool_response: { status: "async_launched", agentId: "a1", prompt: "End with TRIAGE-SEAMS: <class>@<hint>" },
+  }));
+  ck("async_launched receipt records nothing (its echoed prompt is not a reply)", !fs.existsSync(TRIAGE_LEDGER));
+  run(TRIAGE, JSON.stringify({
+    hook_event_name: "SubagentStop", agent_type: "triage", agent_id: "a1",
+    last_assistant_message: "TRIAGE-SEAMS: authz@api/users",
+  }));
+  run(GATE, "{}");
+  ck("background triage reply at SubagentStop + NO record -> MISSING-RECORD",
+     fs.existsSync(SENTINEL) && sentinelVerdict() === "MISSING-RECORD");
+
+  //  5f. auto mode: the report is the message of the lane's SubagentHandback call, and the closing text at
+  //      SubagentStop is not the report, so it must not erase the seam.
+  const ledger = () => (fs.existsSync(TRIAGE_LEDGER) ? fs.readFileSync(TRIAGE_LEDGER, "utf8") : "");
+  const handback = (agent_type, tool_input) => run(TRIAGE, JSON.stringify({
+    hook_event_name: "PreToolUse", tool_name: "SubagentHandback", agent_type, agent_id: "a2", tool_input }));
+  const stop = (agent_type, last_assistant_message) => run(TRIAGE, JSON.stringify({
+    hook_event_name: "SubagentStop", agent_type, agent_id: "a2", last_assistant_message }));
+  clearTriageLedger();
+  handback("triage", { message: "Size: small\nTRIAGE-SEAMS: secrets@config" });
+  stop("triage", "Delivered. TRIAGE-SEAMS: none");
+  ck("SubagentHandback report is recorded and closing text does not erase it",
+     ledger().includes('"secrets"') && ledger().includes('"a2"'));
+  handback("triage", "not an object"); // must not crash the hook (run() throws on a non-zero exit)
+
+  //  5g. other agents QUOTING the format must not trip the gate; a result in contract position still counts.
+  clearTriageLedger();
+  for (const text of ["The line `TRIAGE-SEAMS: <class>@<hint>` is parsed.\nLooks good.",
+                      "The test sends TRIAGE-SEAMS: authz@api/users"]) {
+    stop("code-reviewer", text);
+    handback("code-reviewer", { message: text });
+  }
+  stop("", "TRIAGE-SEAMS: authz@x"); // Claude Code's internal agents carry no agent_type
+  ck("a reviewer or internal agent quoting the format records nothing", ledger() === "");
+  stop("general-purpose", "Size: small\nTRIAGE-SEAMS: authz@x\n");
+  ck("a non-triage lane ending on the contract line is still recorded", ledger().includes('"authz"'));
+
+  //  5h. foreground: the result also echoes the prompt, which is not the reply.
+  clearTriageLedger();
+  run(TRIAGE, JSON.stringify({
+    hook_event_name: "PostToolUse", tool_name: "Agent", tool_input: { subagent_type: "code-reviewer" },
+    tool_response: { status: "completed", prompt: "End with TRIAGE-SEAMS: <class>@<hint>",
+                     content: [{ type: "text", text: "All good." }] },
+  }));
+  ck("a completed result's echoed prompt records nothing", ledger() === "");
 } catch (e) {
   ck("e2e flow ran", false);
   console.error(String(e.stdout || e.stderr || e.message));

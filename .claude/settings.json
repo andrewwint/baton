@@ -19,6 +19,27 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "SubagentHandback",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 .claude/skills/baton/hooks/record_triaged_seams.py"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 .claude/skills/baton/hooks/record_triaged_seams.py"
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

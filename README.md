@@ -164,7 +164,7 @@ The skill is **self-contained** — everything lives in `.claude/skills/baton/`:
 
 - `SKILL.md` — the orchestrator (owns the loop, delegation rules, and lane map).
 - `agents/` — the bundled lanes: `triage`, `implementer` (the only lane that edits — the others read, search, and run verification only), `code-reviewer`, `researcher`, and an independent `security-review` contract lane.
-- `hooks/` — the pure-stdlib enforcement gate: `disposition_gate.py` (Stop), `record_lane_spawn.py` / `record_triaged_seams.py` (PostToolUse), `session_start_guard.py`, and the `doctor.py` probe.
+- `hooks/` — the pure-stdlib enforcement gate: `disposition_gate.py` (Stop), `record_lane_spawn.py` / `record_triaged_seams.py` (PostToolUse; the latter also SubagentStop and PreToolUse), `session_start_guard.py`, and the `doctor.py` probe.
 - `references/` — the org SDLC extension point (Workflow, Platform, Acceptance, Security).
 - `runtime/` — the optional, opt-in TypeScript runtime for headless/CI/cloud use (needs Node; setup in [`docs/usage.md`](docs/usage.md)).
 - `evals/evals.json` — the 12 capability evaluation cases.
