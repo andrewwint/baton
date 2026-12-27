@@ -47,6 +47,18 @@ The block stops the ordinary ways of doing these things, not every possible one.
 that pushes, less common release tools (`mvn deploy`, `goreleaser`), network calls made from Python or Node, or deploy and remote-copy tools (`terraform`, `vercel`,
 `aws`, `ssh`, `scp`). For a hard guarantee, run without push or API credentials.
 
+### Web lookups
+
+Headless runs can search the web and fetch pages without asking, because nobody is there to approve it. To
+turn that off, add this to the target repo's `.claude/settings.json`:
+
+```json
+{ "permissions": { "deny": ["WebSearch", "WebFetch"] } }
+```
+
+This covers those two tools only. Bash can still reach the network (`curl`, for example), so use a sandbox
+where that matters.
+
 ## Cost and model tuning
 
 LLM-backed runs: the coordinator loop dominates, so it defaults to **Sonnet at medium effort** with a

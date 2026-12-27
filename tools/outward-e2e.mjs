@@ -32,10 +32,13 @@ function reply(res, model, block) {
   res.end();
 }
 
-async function run(name, { command, lane = false, args = [], env = {} }) {
+async function run(name, { command, tool = "Bash", input = { command, description: "x" }, lane = "", args = [], env = {} }) {
   const dir = path.join(root, name);
   const repo = path.join(dir, "repo");
   fs.mkdirSync(repo, { recursive: true });
+  // Keeps the web-fetch case offline: no domain check before the fetch.
+  fs.mkdirSync(path.join(dir, ".claude"));
+  fs.writeFileSync(path.join(dir, ".claude", "settings.json"), '{"skipWebFetchPreflight":true}');
   let laneAsked = false;
   let toolResults = "";
   const server = http.createServer((req, res) => {
@@ -47,16 +50,17 @@ async function run(name, { command, lane = false, args = [], env = {} }) {
       }
       const request = JSON.parse(body);
       const text = JSON.stringify(request.messages);
-      const canRun = (request.tools ?? []).some((t) => t.name === "Bash");
       const inLane = !text.includes("MANAGER_TASK") && text.includes("LANE_TASK");
+      const wanted = lane && !inLane ? "Agent" : tool;
+      const canRun = (request.tools ?? []).some((t) => t.name === wanted);
       laneAsked ||= inLane;
       if (text.includes('"tool_result"')) toolResults += text;
       const id = `toolu_${Math.random().toString(36).slice(2)}`;
       let block = { type: "text", text: "ok" };
       if (canRun && !text.includes('"tool_result"')) {
         block = lane && !inLane
-          ? { type: "tool_use", id, name: "Agent", input: { description: "x", prompt: "LANE_TASK", subagent_type: "code-reviewer", run_in_background: false } }
-          : { type: "tool_use", id, name: "Bash", input: { command, description: "x" } };
+          ? { type: "tool_use", id, name: "Agent", input: { description: "x", prompt: "LANE_TASK", subagent_type: lane, run_in_background: false } }
+          : { type: "tool_use", id, name: tool, input };
       }
       reply(res, request.model, block);
     });
@@ -87,13 +91,17 @@ const bypass = { BATON_PERMISSION: "bypassPermissions" };
 const cases = [
   ["ordinary-command", { command: "touch marker" }, true],
   ["manager", { command: push }, false],
-  ["lane", { command: push, lane: true }, false],
+  ["lane", { command: push, lane: "code-reviewer" }, false],
   ["manager-bypass", { command: push, env: bypass }, false],
-  ["lane-bypass", { command: push, lane: true, env: bypass }, false],
+  ["lane-bypass", { command: push, lane: "code-reviewer", env: bypass }, false],
   // Nesting this deep overflows the check's stack; the refusal must come from the hook failing closed.
   ["check-fails", { command: `touch marker\n${"$(".repeat(100000)}` }, false, /onFailure/],
+  // Not outward-facing: research must not wait for a permission nobody can give.
+  ["web-search", { lane: "researcher", tool: "WebSearch", input: { query: "node test runner" } }, false, /Web search results for query/],
+  // Nothing listens on this port, so a refused connection means the fetch was allowed to try.
+  ["web-fetch", { lane: "researcher", tool: "WebFetch", input: { url: "https://127.0.0.1:9/", prompt: "x" } }, false, /ECONNREFUSED/],
   ["approved-manager", { command: push, args: ["--allow-outward"] }, true],
-  ["approved-lane", { command: push, lane: true, args: ["--allow-outward"] }, true],
+  ["approved-lane", { command: push, lane: "code-reviewer", args: ["--allow-outward"] }, true],
 ];
 let fail = 0;
 await Promise.all([0, 1, 2, 3].map(async (worker) => {

@@ -5,15 +5,16 @@ Baton is a Claude Code skill: markdown instructions plus an optional TypeScript 
 ## Shape and surface
 
 - **Inspectable source only.** The skill is plain text: markdown, TypeScript, JSON, and one shell script. There are no binaries, minified bundles, or encrypted files. A scan that reports files as "opaque" or "low confidence" is failing to read text source (often its own analyzer backend), not finding obfuscated content.
-- **No network surface in the shipped skill.** Nothing in the installed skill makes network calls. The eval and measurement tooling that calls a model API lives in the repository's `tools/` directory, which is not part of the distributable skill.
+- **Network use is limited to the optional runtime.** The instructions and hooks make no network calls. The runtime calls the model provider, and its agent can search the web and fetch pages (see below). The eval and measurement tooling that calls a model API lives in the repository's `tools/` directory, which is not part of the distributable skill.
 - **One filesystem read.** The only file read in the shipped skill is `runtime/src/mcp.ts`, which reads the project's standard `.mcp.json` (the same file Claude Code uses) to discover configured MCP servers. The path is fixed (`<repo>/.mcp.json`), not derived from untrusted input; it is off when no `.mcp.json` is present, allowlists only exact well-formed server names, and fails soft.
 - **One runtime dependency.** The optional runtime depends only on `@anthropic-ai/claude-agent-sdk`, plus standard dev tooling (`typescript`, `tsx`, `@types/node`). `runtime/package-lock.json` is an auto-generated lockfile: plain text and benign, and large enough that it may exceed a scanner's per-file size limit simply by being a lockfile.
 
 ## What the runtime does
 
-- The optional runtime runs an AI agent with real tools (Read/Edit/Write/Bash) within Claude Code's permission model. Run it on code you are willing to let an agent change.
+- The optional runtime runs an AI agent with real tools (Read/Edit/Write/Bash, plus WebSearch/WebFetch) within Claude Code's permission model. Run it on code you are willing to let an agent change.
 - Outward-facing actions (push, PRs, deletions, deploys) are approval-gated; the human stays the credited author.
-- Model calls go only to the configured provider (by default `https://api.anthropic.com`), gated on the operator's `ANTHROPIC_API_KEY`. There is no telemetry; nothing else leaves the machine.
+- Model calls go only to the configured provider (by default `https://api.anthropic.com`), gated on the operator's `ANTHROPIC_API_KEY`. There is no telemetry.
+- Headless runs search the web and fetch pages without asking, so queries and URLs leave the machine, and page text reaches an agent that can edit files and run commands. Treat fetched pages as untrusted. To turn this off, add `"permissions": {"deny": ["WebSearch", "WebFetch"]}` to the project's `.claude/settings.json`; Bash can still reach the network, so use a sandbox where that matters.
 - MCP servers configured in the project's `.mcp.json` launch local commands (for example Serena). Baton allowlists exactly the declared, well-formed server names and logs them; put only servers you trust in `.mcp.json`. Off when none are configured.
 
 ## Eval and development tooling

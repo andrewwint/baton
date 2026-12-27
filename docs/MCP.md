@@ -37,6 +37,7 @@ worth adding when it fills a capability the lanes structurally lack — and the 
 ## For regulated / local-only environments
 
 Everything above except **Context7** runs fully local — no code or page content leaves the machine.
-Context7 is the single cloud call; treat it like any other external service and gate it on your
+Among these servers, Context7 is the single cloud call (headless runs also have web search and fetch; see
+[Web lookups](usage.md#web-lookups) to turn them off); treat it like any other external service and gate it on your
 data-residency posture. When in doubt, prefer the local servers and keep `.mcp.json` in-tree and reviewed —
 Baton trusts and allowlists exactly what that file declares, so it is part of your audited surface.

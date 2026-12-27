@@ -196,6 +196,9 @@ async function main(): Promise<void> {
     "Bash",
     "Edit",
     "Write",
+    // For the manager and any lane that has them (researcher): unlisted, every lookup is refused with nobody to approve it.
+    "WebSearch",
+    "WebFetch",
   ];
 
   // permissionMode: keep edits flowing headlessly while the skill still gates

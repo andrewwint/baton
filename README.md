@@ -185,7 +185,7 @@ Baton orchestrates an AI agent, and is plain about what that means:
 - **It runs an agent with real tools.** Interactively it uses Read/Edit/Write/Bash within Claude Code's permission model; the headless runtime defaults to `acceptEdits` (edits apply without prompts) so it can work unattended. Run it on code you're willing to let an agent change — and for headless/CI, run it where unattended edits are safe (a sandboxed container or ephemeral job on a fresh checkout), with a dedicated, least-privilege key.
 - **Outward-facing actions are approval-gated.** Push, PRs, ticket changes, deletions, and destructive rollbacks wait for your explicit OK, and you stay the credited author — even headless, where the runtime does the reversible work and reports the rest as follow-ups. Headless, it also blocks the ordinary ways to push, change PRs and tickets, or publish unless you pass `--allow-outward`; deletions rest on its instructions alone ([details](docs/usage.md#outward-facing-actions)).
 - **MCP servers you configure launch local commands** (e.g. Serena) with your privileges, so put only servers you trust in the project's `.mcp.json`. Baton discovers and allowlists exactly what it declares; off when none are configured.
-- **No telemetry.** Baton makes model calls (and any MCP server you add) and writes a local run ledger and the enforcement hooks' local artifacts; nothing else leaves your machine.
+- **No telemetry.** Baton makes model calls (and any MCP server you add), looks things up on the web when research needs it, and writes a local run ledger and the enforcement hooks' local artifacts; nothing else leaves your machine.
 
 ## Honest limits
 

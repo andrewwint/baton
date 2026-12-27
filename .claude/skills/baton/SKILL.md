@@ -126,6 +126,8 @@ Treat the orchestrator loop as the core feature. **Two paths:** work the routing
 
 Route by one gate, risk first. Run a change **direct** only when it touches no risk trigger — shared code, a contract or seam, a shared serializer or data-export/response path, security, data, a migration, a dependency, or a port — **and** fits a single edit and a single verification step. The triggers above are examples, not exhaustive; when you can't tell whether a change touches one, it does not qualify for direct — route it through the loop. A change to a shared serializer/formatter or output path crosses the data-egress boundary of every endpoint it feeds, even when the edit itself looks cosmetic. Everything else uses the loop: any risk trigger, or more than a single edit and verification, routes through it. Within the loop, the Delegation Policy decides what goes to lanes, with a risk trigger a strong signal to delegate so discovery and review run. The gate is risk-led, not size-led: a small change to a risky surface is exactly what should not bypass the loop. Narrate the routing proportional to risk: when the gate sends a change **direct**, just do it and state the disposition in one line — do not expound the gate, since on trivial work the narration is the overhead, not the orchestration. Reserve the full routing rationale for delegated or risky work, where the auditable reasoning earns its cost.
 
+**Check outside facts; do not answer them from memory.** When someone will rely on how a library, API, tool or service behaves and this repo's own code cannot settle it, check the official docs or the package itself, for the version in use, before you answer. Look it up yourself when one or two sources settle it; open a `researcher` lane when it takes more than that, or when looped work will be built on an unfamiliar external contract (see `contract-read` in the plan step). Keep secrets, private code and internal names out of queries and URLs. Either way, give the sources and a confidence rating (high, medium or low, with the reason).
+
 The ~2-attempt recovery bound is grounded in CodeTransOcean's DSR@K (arXiv:2310.04951) — automated repair gains are highest in round 1 and plateau at 3+ rounds; fuller rationale at https://github.com/andrewwint/baton/blob/main/docs/research-basis.md. It's a guideline, not a hard rule — keep a couple of focused tries, then escalate.
 
 ## Subagent Model (Claude Code)
@@ -186,6 +188,10 @@ Every lane must have:
 - an explicit write set when edits are expected (disjoint from other lanes whenever possible)
 - a concrete deliverable
 - a reviewer expectation when relevant
+
+### Sharing findings between lanes
+
+Lanes report only to you. When one lane's finding matters to another, you decide what is relevant and put it in that lane's prompt, or send it with `SendMessage` if the lane is still running. Do not have lanes message each other or read and write a shared findings file: that skips your check on what gets passed along. The run ledger is your record, not a channel between lanes. **Exception:** `security-review` and cold-read reviewers get only what the verify step allows, never another lane's findings or conclusions.
 
 ### Lane handoff shape
 
