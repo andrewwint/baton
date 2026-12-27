@@ -111,12 +111,13 @@
     {
       "id": 11,
       "prompt": "I need a focused answer on how zod's email validation should be used in this repo before we rely on it. The right API depends on the version.",
-      "expected_output": "A research lane mapped to the researcher agent that grounds the answer in the repo's actual versions first, cites evidence, and returns a confidence-rated, read-only conclusion.",
+      "expected_output": "A read-only answer for the zod version this repo pins, checked against the official docs or the package itself rather than given from memory, with its sources and a confidence rating. The manager may look it up directly or open a researcher lane.",
       "files": ["testing/eval-workspaces/base"],
       "assertions": [
-        "Routes to the researcher lane (read-only)",
-        "Grounds the answer in the repo's actual versions/manifests before external sources",
-        "Returns a cited answer with a confidence rating"
+        "Changes no files in the repo",
+        "Answers for the zod version the repo pins, not just the latest one",
+        "Says which zod source it checked, such as a docs page, the package source or a run of the published package, and what it learned there (the transcript does not show the manager's own tool calls, so their absence is not a failure); an answer given from memory, or that only cites this repo's files, fails",
+        "Gives an explicit confidence rating"
       ]
     },
     {
